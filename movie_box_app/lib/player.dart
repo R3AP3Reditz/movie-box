@@ -76,6 +76,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   String? error;
   int lastSaved = -1;
   int lastRendered = -1;
+  String lastRenderedCaption = '';
   late int season = widget.title.kind == 'movie' ? 0 : widget.season;
   late int episode = widget.title.kind == 'movie' ? 0 : widget.episode;
   bool preparingDownload = false;
@@ -480,15 +481,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (player == null || !mounted) return;
     _syncPip();
     final seconds = player.value.position.inSeconds;
+    final caption = player.value.caption.text;
     if (seconds > 0 && (lastSaved < 0 || (seconds - lastSaved).abs() >= 5)) {
       lastSaved = seconds;
       savePosition();
     }
     if (seconds != lastRendered ||
+        caption != lastRenderedCaption ||
         player.value.isBuffering != lastBuffering ||
         player.value.isPlaying != lastPlaying ||
         player.value.errorDescription != lastPlaybackError) {
       lastRendered = seconds;
+      lastRenderedCaption = caption;
       lastBuffering = player.value.isBuffering;
       lastPlaying = player.value.isPlaying;
       lastPlaybackError = player.value.errorDescription;
@@ -2617,7 +2621,57 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   aspectRatio: player.value.aspectRatio > 0
                       ? player.value.aspectRatio
                       : 16 / 9,
-                  child: VideoPlayer(player, key: videoViewKey),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      VideoPlayer(player, key: videoViewKey),
+                      if (player.value.caption.text.isNotEmpty)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: LayoutBuilder(
+                              builder: (context, constraints) => Align(
+                                alignment: Alignment.bottomCenter,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    8,
+                                    4,
+                                    8,
+                                    6,
+                                  ),
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(
+                                        alpha: captionOpacity,
+                                      ),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 2,
+                                      ),
+                                      child: Text(
+                                        player.value.caption.text,
+                                        textAlign: TextAlign.center,
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: (constraints.maxWidth / 24)
+                                              .clamp(10.0, captionSize)
+                                              .toDouble(),
+                                          height: 1.2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
       );
@@ -2955,10 +3009,11 @@ class SrtCaptions extends ClosedCaptionFile {
     final entries = <Caption>[];
     final blocks = source
         .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
         .replaceFirst('\uFEFF', '')
         .split(RegExp(r'\n\s*\n'));
     final timing = RegExp(
-      r'(\d{2}):(\d{2}):(\d{2})[,\.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,\.](\d{3})',
+      r'(?:(\d{2,}):)?(\d{2}):(\d{2})[,\.](\d{3})\s*-->\s*(?:(\d{2,}):)?(\d{2}):(\d{2})[,\.](\d{3})',
     );
     for (final block in blocks) {
       final lines = block.trim().split('\n');
@@ -2966,7 +3021,7 @@ class SrtCaptions extends ClosedCaptionFile {
       if (index < 0 || index + 1 >= lines.length) continue;
       final match = timing.firstMatch(lines[index])!;
       Duration stamp(int start) => Duration(
-        hours: int.parse(match[start]!),
+        hours: int.parse(match[start] ?? '0'),
         minutes: int.parse(match[start + 1]!),
         seconds: int.parse(match[start + 2]!),
         milliseconds: int.parse(match[start + 3]!),
@@ -2979,7 +3034,11 @@ class SrtCaptions extends ClosedCaptionFile {
           text: lines
               .skip(index + 1)
               .join('\n')
-              .replaceAll(RegExp(r'<[^>]+>'), ''),
+              .replaceAll(RegExp(r'<[^>]+>'), '')
+              .replaceAll('&amp;', '&')
+              .replaceAll('&lt;', '<')
+              .replaceAll('&gt;', '>')
+              .replaceAll('&nbsp;', ' '),
         ),
       );
     }
