@@ -2,14 +2,18 @@
 def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
 
 gradle.beforeSettings { settings ->
+    settings.dependencyResolutionManagement.repositories {
+        maven {
+            url = centralMirror
+            content { includeGroupByRegex 'org[.]jetbrains[.]kotlin.*' }
+        }
+    }
     settings.pluginManagement.repositories {
-        maven { url = centralMirror }
+        maven {
+            url = centralMirror
+            content { includeGroupByRegex 'org[.]jetbrains[.]kotlin.*' }
+        }
         google()
         gradlePluginPortal()
     }
-}
-
-gradle.beforeProject { project ->
-    project.buildscript.repositories.maven { url = centralMirror }
-    project.repositories.maven { url = centralMirror }
 }
