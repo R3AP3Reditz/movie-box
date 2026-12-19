@@ -16,6 +16,9 @@ import 'library.dart';
 import 'loading.dart';
 import 'model.dart';
 
+const _pipChannel = MethodChannel('dev.r3ap3r.movie_box_app/pip');
+bool get _isAndroid => Platform.isAndroid;
+
 class PlayerScreen extends StatefulWidget {
   final MovieApi api;
   final MovieLibrary library;
@@ -56,6 +59,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool tvImmersive = false;
   bool controlsVisible = true;
   final videoFocus = FocusNode(debugLabel: 'Video');
+  final videoViewKey = GlobalKey();
   final tvControlsFocus = FocusNode(debugLabel: 'TV controls');
   bool get desktopWindow => isDesktopWindow;
   bool get tvMode =>
@@ -84,6 +88,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
   double captionSize = 18;
   String captionPlace = 'bottom';
   bool captionPanel = false;
+  bool pipSupported = false;
+  bool inPip = false;
+  bool? _pipPlaying;
+  double? _pipRatio;
+  bool _emulator = false;
+  VideoViewType get _videoView =>
+      _emulator ? VideoViewType.textureView : androidVideoView;
   static const playbackSpeeds = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   DownloadTask get downloadTask =>
       widget.library.taskFor(widget.title, season, episode);
@@ -154,6 +165,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
     captionSize = widget.library.captionSize;
     currentOffline = widget.offline;
     widget.library.addListener(refreshDownloads);
+    if (_isAndroid) {
+      _pipChannel.setMethodCallHandler((call) async {
+        if (!mounted) return;
+        switch (call.method) {
+          case 'modeChanged':
+            setState(() => inPip = call.arguments == true);
+          case 'togglePlayback':
+            togglePlayback();
+          case 'pausePlayback':
+            await controller?.pause();
+        }
+      });
+      _checkPipSupport();
+    }
     widget.api
         .detail(widget.title.path)
         .then((value) {
@@ -161,6 +186,55 @@ class _PlayerScreenState extends State<PlayerScreen> {
         })
         .catchError((_) {});
     initialize();
+  }
+
+  Future<void> _checkPipSupport() async {
+    try {
+      final supported =
+          await _pipChannel.invokeMethod<bool>('supported') ?? false;
+      if (!mounted) return;
+      setState(() => pipSupported = supported);
+      _syncPip();
+    } on MissingPluginException {
+      // Widget tests and platforms without the native bridge do not support PiP.
+    } on PlatformException {
+      // PiP is optional on devices that restrict it.
+    }
+  }
+
+  void _syncPip() {
+    if (!pipSupported) return;
+    final value = controller?.value;
+    final playing = value?.isInitialized == true && value?.isPlaying == true;
+    final ratio = value?.isInitialized == true && value!.aspectRatio > 0
+        ? value.aspectRatio
+        : 16 / 9;
+    if (_pipPlaying == playing && _pipRatio == ratio) return;
+    _pipPlaying = playing;
+    _pipRatio = ratio;
+    unawaited(
+      _pipChannel
+          .invokeMethod<void>('update', {'playing': playing, 'ratio': ratio})
+          .catchError((Object _) {}),
+    );
+  }
+
+  Future<void> enterPip() async {
+    if (!pipSupported || controller?.value.isInitialized != true) return;
+    try {
+      final entered = await _pipChannel.invokeMethod<bool>('enter') ?? false;
+      if (!entered && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Picture-in-picture is unavailable.')),
+        );
+      }
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Picture-in-picture is unavailable.')),
+        );
+      }
+    }
   }
 
   @override
@@ -177,6 +251,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Future<void> initialize() async {
     try {
+      if (_isAndroid) {
+        try {
+          _emulator =
+              await _pipChannel.invokeMethod<bool>('isEmulator') ?? false;
+        } on MissingPluginException {
+          // Tests may run without the Android bridge.
+        } on PlatformException {
+          // Keep the platform's default video view.
+        }
+      }
       final saved = preferLocal ? (localDownload() ?? currentOffline) : null;
       if (saved != null) {
         if (!await File(saved.path).exists()) {
@@ -272,7 +356,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
       final position = resume ? controller?.value.position : null;
       final playing = !resume || (controller?.value.isPlaying ?? true);
       await attach(
-        VideoPlayerController.file(File(saved.path)),
+        VideoPlayerController.file(
+          File(saved.path),
+          viewType: _videoView,
+          videoPlayerOptions: _isAndroid
+              ? VideoPlayerOptions(allowBackgroundPlayback: true)
+              : null,
+        ),
         at: position,
         play: playing,
       );
@@ -305,6 +395,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
         // The Android player otherwise sends User-Agent "ExoPlayer", which
         // this CDN answers with HTTP 428.
         httpHeaders: downloadRequestHeaders(stream.headers),
+        viewType: _videoView,
+        videoPlayerOptions: _isAndroid
+            ? VideoPlayerOptions(allowBackgroundPlayback: true)
+            : null,
       ),
       at: position,
       play: !resume || (controller?.value.isPlaying ?? true),
@@ -384,6 +478,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void onProgress() {
     final player = controller;
     if (player == null || !mounted) return;
+    _syncPip();
     final seconds = player.value.position.inSeconds;
     if (seconds > 0 && (lastSaved < 0 || (seconds - lastSaved).abs() >= 5)) {
       lastSaved = seconds;
@@ -1264,7 +1359,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   Center(
                     child: AspectRatio(
                       aspectRatio: player.value.aspectRatio,
-                      child: VideoPlayer(player),
+                      child: VideoPlayer(player, key: videoViewKey),
                     ),
                   ),
                   if (controlsVisible)
@@ -1382,6 +1477,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           ),
                   ),
                   if (controlsVisible && desktopWindow) desktopDock(player),
+                  if (controlsVisible && pipSupported)
+                    Positioned(
+                      top: 4,
+                      left: 4,
+                      child: IconButton(
+                        tooltip: 'Picture-in-picture',
+                        onPressed: enterPip,
+                        icon: const Icon(Icons.picture_in_picture_alt),
+                      ),
+                    ),
                   if (controlsVisible && !desktopWindow) ...[
                     Positioned.fill(
                       top: expandedControls ? 56 : 0,
@@ -1873,6 +1978,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    if (_isAndroid) {
+      _pipChannel.setMethodCallHandler(null);
+      if (pipSupported) {
+        unawaited(
+          _pipChannel
+              .invokeMethod<void>('update', {'playing': false, 'ratio': 16 / 9})
+              .catchError((Object _) {}),
+        );
+      }
+    }
     controlsTimer?.cancel();
     cueTimer?.cancel();
     videoFocus.dispose();
@@ -2485,6 +2600,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   Widget build(BuildContext context) {
     final player = controller;
+    if (inPip) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        body: player == null || !player.value.isInitialized
+            ? Center(
+                child: Text(
+                  player?.value.hasError == true
+                      ? 'Playback failed'
+                      : 'Loading video',
+                  style: const TextStyle(color: Colors.white),
+                ),
+              )
+            : Center(
+                child: AspectRatio(
+                  aspectRatio: player.value.aspectRatio > 0
+                      ? player.value.aspectRatio
+                      : 16 / 9,
+                  child: VideoPlayer(player, key: videoViewKey),
+                ),
+              ),
+      );
+    }
     final info = detail?.title ?? widget.title;
     final seasons = detail?.seasons ?? [];
     final savedEpisodes = widget.library.downloads.values

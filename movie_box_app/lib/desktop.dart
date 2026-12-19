@@ -1,6 +1,15 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:video_player/video_player.dart';
+
+/// Android composites video through a real SurfaceView instead of a Flutter
+/// texture. HDR/10-bit streams sampled as a texture arrive black or with
+/// corrupted colour on Android, and TVs commonly serve those profiles.
+VideoViewType get androidVideoView =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+    ? VideoViewType.platformView
+    : VideoViewType.textureView;
 
 /// True when the app runs as a resizable desktop window rather than a phone.
 ///

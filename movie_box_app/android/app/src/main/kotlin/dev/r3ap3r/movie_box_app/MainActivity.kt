@@ -1,8 +1,16 @@
 package dev.r3ap3r.movie_box_app
 
 import android.content.ContentValues
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -10,6 +18,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Rational
+import android.content.res.Configuration
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -19,6 +29,58 @@ import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
+    private var pipChannel: MethodChannel? = null
+    private var pipPlaying = false
+    private var pipRatio = Rational(16, 9)
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == PIP_TOGGLE) pipChannel?.invokeMethod("togglePlayback", null)
+        }
+    }
+
+    private fun supportsPip() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun pipParams(): PictureInPictureParams {
+        val icon = if (pipPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val label = if (pipPlaying) "Pause" else "Play"
+        val intent = PendingIntent.getBroadcast(
+            this, 0, Intent(PIP_TOGGLE).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(pipRatio)
+            .setActions(listOf(RemoteAction(Icon.createWithResource(this, icon), label, label, intent)))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(pipPlaying)
+        }
+        return builder.build()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (supportsPip() && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && pipPlaying) {
+            enterPictureInPictureMode(pipParams())
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
+        pipChannel?.invokeMethod("modeChanged", inPictureInPictureMode)
+    }
+
+    override fun onStop() {
+        if (pipPlaying && !isInPictureInPictureMode) {
+            pipChannel?.invokeMethod("pausePlayback", null)
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (pipChannel != null) unregisterReceiver(pipReceiver)
+        pipChannel = null
+        super.onDestroy()
+    }
     private var pendingExport: (() -> Unit)? = null
     private var pendingExportResult: MethodChannel.Result? = null
 
@@ -29,6 +91,34 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipReceiver, IntentFilter(PIP_TOGGLE), Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(pipReceiver, IntentFilter(PIP_TOGGLE))
+        }
+        pipChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.r3ap3r.movie_box_app/pip")
+        pipChannel!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "supported" -> result.success(supportsPip())
+                "isEmulator" -> result.success(
+                    Build.FINGERPRINT.startsWith("generic") ||
+                        Build.MODEL.contains("Emulator", ignoreCase = true) ||
+                        Build.MODEL.contains("sdk_gphone", ignoreCase = true)
+                )
+                "update" -> {
+                    val args = call.arguments as? Map<*, *>
+                    pipPlaying = args?.get("playing") == true
+                    val ratio = (args?.get("ratio") as? Number)?.toDouble() ?: 16.0 / 9.0
+                    // Android accepts aspect ratios from 1:2.39 through 2.39:1.
+                    val bounded = if (ratio.isFinite()) ratio.coerceIn(1.0 / 2.39, 2.39) else 16.0 / 9.0
+                    pipRatio = Rational((bounded * 10000).toInt(), 10000)
+                    if (supportsPip()) setPictureInPictureParams(pipParams())
+                    result.success(null)
+                }
+                "enter" -> result.success(supportsPip() && enterPictureInPictureMode(pipParams()))
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.r3ap3r.movie_box_app/media")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -258,6 +348,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private companion object {
+        const val PIP_TOGGLE = "dev.r3ap3r.movie_box_app.PIP_TOGGLE"
         const val EXPORT_PERMISSION_REQUEST = 4801
     }
 }
