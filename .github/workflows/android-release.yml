@@ -68,6 +68,11 @@ jobs:
           flutter analyze
           flutter test
 
+      - name: Configure Gradle Maven mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cp .github/gradle/ci-maven-mirror.gradle "$HOME/.gradle/init.d/ci-maven-mirror.gradle"
+
       - name: Build and verify production APK
         working-directory: movie_box_app
         env:
