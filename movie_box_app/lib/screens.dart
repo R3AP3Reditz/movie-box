@@ -941,6 +941,130 @@ class _CatalogScreenState extends State<CatalogScreen> {
   );
 }
 
+/// True when [item] satisfies every `All`-or-value filter in [filters].
+bool filterMatches(MovieTitle item, Map<String, String> filters) {
+  bool fits(String key, String value) {
+    if (value == 'All') return true;
+    switch (key) {
+      case 'kind':
+        return item.kind == value;
+      case 'genres':
+        return item.genres.contains(value);
+      case 'releaseDate':
+        return item.releaseDate?.startsWith(value) ?? false;
+    }
+    return true;
+  }
+
+  return filters.entries.every((entry) => fits(entry.key, entry.value));
+}
+
+/// Chip rows that narrow the already-loaded search results.
+class SearchFilters extends StatelessWidget {
+  /// Values beyond this many are dropped so the chips do not bury the results.
+  static const maxValues = 6;
+
+  final List<MovieTitle> items;
+  final ValueNotifier<String> kind, genre, year;
+  const SearchFilters({
+    super.key,
+    required this.items,
+    required this.kind,
+    required this.genre,
+    required this.year,
+  });
+
+  List<String> options(Iterable<String> values, {String? keep}) {
+    final unique = values.where((value) => value.isNotEmpty).toSet().toList();
+    unique.sort();
+    if (unique.length <= maxValues || keep == null || keep == 'All') {
+      return unique.take(maxValues).toList();
+    }
+    // Always offer the active value, even if it sorts past the cap.
+    final shown = unique.take(maxValues - 1).toList();
+    if (!shown.contains(keep)) shown.add(keep);
+    return shown;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Base genre and year options on what the other filters allow, so the
+    // rows do not grow a new entry every time a hidden page is loaded.
+    final visible = items
+        .where(
+          (item) => filterMatches(item, {
+            'kind': kind.value,
+            'genres': 'All',
+            'releaseDate': 'All',
+          }),
+        )
+        .toList();
+    return Wrap(
+      spacing: 20,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        // Always offered, so a filter that hides every loaded page can still be
+        // widened again.
+        _FilterRow(
+          label: 'Type',
+          values: const ['movie', 'series'],
+          value: kind,
+          labelFor: (value) => value == 'series' ? 'Series' : 'Movies',
+        ),
+        _FilterRow(
+          label: 'Genre',
+          values: options([for (final item in visible) ...item.genres]),
+          value: genre,
+        ),
+        _FilterRow(
+          label: 'Year',
+          values: options([
+            for (final item in visible)
+              if (item.releaseDate != null) item.releaseDate!.split('-').first,
+          ]).reversed.toList(),
+          value: year,
+        ),
+      ],
+    );
+  }
+}
+
+class _FilterRow extends StatelessWidget {
+  final String label;
+  final List<String> values;
+  final ValueNotifier<String> value;
+  final String Function(String)? labelFor;
+  const _FilterRow({
+    required this.label,
+    required this.values,
+    required this.value,
+    this.labelFor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (values.isEmpty) return const SizedBox.shrink();
+    // Phone widths cannot fit a whole row of chips, so they wrap.
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(label, style: const TextStyle(color: Color(0xFF9AA5A9))),
+        for (final option in ['All', ...values])
+          ChoiceChip(
+            label: Text(
+              option == 'All' ? 'All' : labelFor?.call(option) ?? option,
+            ),
+            selected: value.value == option,
+            onSelected: (_) => value.value = option,
+          ),
+      ],
+    );
+  }
+}
+
 class SearchScreen extends StatefulWidget {
   final MovieApi api;
   final MovieLibrary library;
@@ -966,9 +1090,22 @@ class _SearchScreenState extends State<SearchScreen> {
   Object? error;
   Timer? debounce;
   int generation = 0;
+  final kindFilter = ValueNotifier<String>('All');
+  final genreFilter = ValueNotifier<String>('All');
+  final yearFilter = ValueNotifier<String>('All');
+
+  bool matchesFilters(MovieTitle item) => filterMatches(item, {
+    'kind': kindFilter.value,
+    'genres': genreFilter.value,
+    'releaseDate': yearFilter.value,
+  });
+
   @override
   void initState() {
     super.initState();
+    for (final filter in [kindFilter, genreFilter, yearFilter]) {
+      filter.addListener(onFilterChanged);
+    }
     widget.api
         .popular()
         .then((value) {
@@ -995,13 +1132,39 @@ class _SearchScreenState extends State<SearchScreen> {
     debounce?.cancel();
     text.dispose();
     searchFocus.dispose();
+    for (final filter in [kindFilter, genreFilter, yearFilter]) {
+      filter.dispose();
+    }
     super.dispose();
+  }
+
+  void onFilterChanged() {
+    setState(() {});
+    _fetchUntilShown();
+  }
+
+  void resetFilters() {
+    for (final filter in [kindFilter, genreFilter, yearFilter]) {
+      filter.value = 'All';
+    }
+  }
+
+  /// Loads following pages while the active filters hide every result.
+  /// The loop stops when the site repeats a page, so it cannot spin.
+  Future<void> _fetchUntilShown() async {
+    final query = text.text.trim();
+    final serial = generation;
+    while (query.isNotEmpty && next != null && !items.any(matchesFilters)) {
+      if (!await _fetchPage(next!)) return;
+      if (!mounted || serial != generation) return;
+    }
   }
 
   void changed(String query) {
     debounce?.cancel();
     generation++;
     final serial = generation;
+    loadedPages.clear();
     setState(() {
       items.clear();
       next = null;
@@ -1026,6 +1189,12 @@ class _SearchScreenState extends State<SearchScreen> {
     });
   }
 
+  void clearSearch() {
+    text.clear();
+    changed('');
+    FocusScope.of(context).unfocus();
+  }
+
   Future<void> submit([String? term]) async {
     if (term != null) {
       text.text = term;
@@ -1035,6 +1204,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (query.isEmpty) return;
     debounce?.cancel();
     generation++;
+    loadedPages.clear();
     setState(() {
       items.clear();
       hints = [];
@@ -1047,9 +1217,26 @@ class _SearchScreenState extends State<SearchScreen> {
     await load();
   }
 
+  /// Pages already merged into [items]; a filter that hides everything keeps
+  /// asking for the next page, so the same page must never be added twice.
+  final loadedPages = <int>{};
+
   Future<void> load() async {
-    if (loading || next == null) return;
-    final page = next!;
+    if (next == null) return;
+    await loadPages();
+    if (mounted) setState(() {});
+  }
+
+  /// "Load more" always fetches the next page; only the filter auto-fill
+  /// keeps going until something matches.
+  Future<void> loadPages() async {
+    if (next != null) await _fetchPage(next!);
+  }
+
+  /// Fetches one result page and appends it. False stops the caller because
+  /// the query changed, a request failed, or the site repeated the page.
+  Future<bool> _fetchPage(int page) async {
+    if (loading || loadedPages.contains(page)) return false;
     final serial = generation;
     setState(() {
       loading = true;
@@ -1057,155 +1244,218 @@ class _SearchScreenState extends State<SearchScreen> {
     });
     try {
       final result = await widget.api.search(text.text.trim(), page);
-      if (!mounted || serial != generation) return;
+      if (!mounted || serial != generation) return false;
+      loadedPages.add(page);
       setState(() {
         items.addAll(result.items);
         next = result.next;
         hasSearched = true;
       });
+      return result.next != null;
     } catch (e) {
       if (mounted && serial == generation) setState(() => error = e);
+      return false;
     } finally {
       if (mounted && serial == generation) setState(() => loading = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => CustomScrollView(
-    slivers: [
-      SliverToBoxAdapter(
-        child: Column(
-          children: [
-            const ScreenHeader('Search'),
-            ContentFrame(
-              maxWidth: 1120,
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        focusNode: searchFocus,
-                        controller: text,
-                        textInputAction: TextInputAction.search,
-                        onChanged: changed,
-                        onSubmitted: (_) => submit(),
-                        decoration: InputDecoration(
-                          hintText: 'Find a movie or series',
-                          prefixIcon: const Icon(Icons.search),
-                          suffixIcon:
-                              MediaQuery.sizeOf(context).width >=
-                                  wideLayoutBreakpoint
-                              ? null
-                              : IconButton(
-                                  tooltip: 'Search',
-                                  icon: const Icon(Icons.arrow_forward),
-                                  onPressed: submit,
+  Widget build(BuildContext context) =>
+      NotificationListener<ScrollStartNotification>(
+        onNotification: (_) {
+          // Dragging the results means the query is settled; drop the keyboard
+          // so the bottom tabs stay reachable.
+          if (searchFocus.hasFocus) searchFocus.unfocus();
+          return false;
+        },
+        child: CustomScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  const ScreenHeader('Search'),
+                  ContentFrame(
+                    maxWidth: 1120,
+                    alignment: Alignment.topLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              focusNode: searchFocus,
+                              controller: text,
+                              textInputAction: TextInputAction.search,
+                              onChanged: changed,
+                              onSubmitted: (_) => submit(),
+                              decoration: InputDecoration(
+                                hintText: 'Find a movie or series',
+                                prefixIcon: const Icon(Icons.search),
+                                suffixIcon: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (text.text.isNotEmpty)
+                                      IconButton(
+                                        tooltip: 'Clear search',
+                                        icon: const Icon(Icons.close),
+                                        onPressed: clearSearch,
+                                      ),
+                                    if (MediaQuery.sizeOf(context).width <
+                                        wideLayoutBreakpoint)
+                                      IconButton(
+                                        tooltip: 'Search',
+                                        icon: const Icon(Icons.arrow_forward),
+                                        onPressed: submit,
+                                      ),
+                                  ],
                                 ),
+                              ),
+                            ),
+                          ),
+                          if (MediaQuery.sizeOf(context).width >=
+                              wideLayoutBreakpoint) ...[
+                            const SizedBox(width: 12),
+                            FilledButton.icon(
+                              onPressed: submit,
+                              icon: const Icon(Icons.search),
+                              label: const Text('Search'),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton(
+                              onPressed: clearSearch,
+                              child: const Text('Clear'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (items.isNotEmpty && !loading)
+                    ContentFrame(
+                      maxWidth: 1120,
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                        child: SearchFilters(
+                          items: items,
+                          kind: kindFilter,
+                          genre: genreFilter,
+                          year: yearFilter,
                         ),
                       ),
                     ),
-                    if (MediaQuery.sizeOf(context).width >=
-                        wideLayoutBreakpoint) ...[
-                      const SizedBox(width: 12),
-                      FilledButton.icon(
-                        onPressed: submit,
-                        icon: const Icon(Icons.search),
-                        label: const Text('Search'),
+                  if (hints.isNotEmpty)
+                    ContentFrame(
+                      maxWidth: 1120,
+                      alignment: Alignment.topLeft,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.fromLTRB(18, 20, 18, 4),
+                            child: Text(
+                              'POPULAR SEARCHES',
+                              style: TextStyle(
+                                color: Color(0xFFF2B86B),
+                                letterSpacing: 1.5,
+                              ),
+                            ),
+                          ),
+                          for (final hint in hints.take(10))
+                            ListTile(
+                              title: Text(hint),
+                              trailing: const Icon(Icons.north_west, size: 18),
+                              onTap: () => submit(hint),
+                            ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: () {
-                          text.clear();
-                          changed('');
-                        },
-                        child: const Text('Clear'),
-                      ),
-                    ],
-                  ],
-                ),
+                    ),
+                ],
               ),
             ),
-            if (hints.isNotEmpty)
-              ContentFrame(
-                maxWidth: 1120,
-                alignment: Alignment.topLeft,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(18, 20, 18, 4),
-                      child: Text(
-                        'POPULAR SEARCHES',
-                        style: TextStyle(
-                          color: Color(0xFFF2B86B),
-                          letterSpacing: 1.5,
-                        ),
+            if (items.isNotEmpty)
+              TitleGrid(
+                items: items.where(matchesFilters).toList(),
+                onTap: (title) =>
+                    openTitle(context, widget.api, widget.library, title),
+              ),
+            if (items.isNotEmpty && !items.any(matchesFilters) && !loading)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(30),
+                  child: Column(
+                    children: [
+                      const Center(
+                        child: Text('No results match these filters.'),
                       ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: resetFilters,
+                        child: const Text('Clear filters'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (text.text.isEmpty && hints.isEmpty && !loading)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(30, 60, 30, 30),
+                  child: Center(
+                    child: Text(
+                      'Type to search, or pick a popular search.',
+                      textAlign: TextAlign.center,
                     ),
-                    for (final hint in hints.take(10))
-                      ListTile(
-                        title: Text(hint),
-                        trailing: const Icon(Icons.north_west, size: 18),
-                        onTap: () => submit(hint),
-                      ),
-                  ],
+                  ),
+                ),
+              ),
+            if (hasSearched &&
+                !loading &&
+                error == null &&
+                text.text.isNotEmpty &&
+                items.isEmpty)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(30),
+                  child: Center(child: Text('No results found.')),
+                ),
+              ),
+            if (error != null)
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 250,
+                  child: ErrorPanel(error: error!, retry: load),
+                ),
+              ),
+            if (loading)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Center(
+                    child: MovieBoxLoader(
+                      label: items.isEmpty
+                          ? 'Searching titles'
+                          : 'Loading more titles',
+                      compact: items.isNotEmpty,
+                    ),
+                  ),
+                ),
+              ),
+            if (!loading && next != null && error == null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: OutlinedButton(
+                    onPressed: load,
+                    child: const Text('Load more'),
+                  ),
                 ),
               ),
           ],
         ),
-      ),
-      if (items.isNotEmpty)
-        TitleGrid(
-          items: items,
-          onTap: (title) =>
-              openTitle(context, widget.api, widget.library, title),
-        ),
-      if (hasSearched &&
-          !loading &&
-          error == null &&
-          text.text.isNotEmpty &&
-          items.isEmpty)
-        const SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.all(30),
-            child: Center(child: Text('No results found.')),
-          ),
-        ),
-      if (error != null)
-        SliverToBoxAdapter(
-          child: SizedBox(
-            height: 250,
-            child: ErrorPanel(error: error!, retry: load),
-          ),
-        ),
-      if (loading)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Center(
-              child: MovieBoxLoader(
-                label: items.isEmpty
-                    ? 'Searching titles'
-                    : 'Loading more titles',
-                compact: items.isNotEmpty,
-              ),
-            ),
-          ),
-        ),
-      if (!loading && next != null && error == null)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: OutlinedButton(
-              onPressed: load,
-              child: const Text('Load more'),
-            ),
-          ),
-        ),
-    ],
-  );
+      );
 }
 
 class DetailScreen extends StatefulWidget {

@@ -174,6 +174,61 @@ void main() {
     expect(seen, ['master', 'universe']);
   });
 
+  testWidgets('Search clear button empties the query and results', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final library = MovieLibrary(await SharedPreferences.getInstance());
+    final api = MovieApi(
+      baseUrl: 'http://example.test',
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/popular')) {
+          return http.Response('[]', 200);
+        }
+        return http.Response(
+          jsonEncode({
+            'items': [
+              {
+                'id': '1',
+                'detail_path': 'title-one',
+                'title': 'One result',
+                'kind': 'movie',
+                'has_resource': true,
+              },
+            ],
+            'page': 1,
+            'next_page': null,
+            'has_more': false,
+          }),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SearchScreen(api: api, library: library),
+        ),
+      ),
+    );
+    expect(find.byTooltip('Clear search'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'one');
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pumpAndSettle();
+    expect(find.text('One result'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Clear search'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, '');
+    expect(find.text('One result'), findsNothing);
+    expect(
+      find.text('Type to search, or pick a popular search.'),
+      findsOneWidget,
+    );
+    api.close();
+  });
+
   testWidgets(
     'Downloads screen offers offline entries and delete confirmation',
     (tester) async {
@@ -463,6 +518,36 @@ void main() {
       ),
     );
     await tester.pump();
+    expect(find.byType(HomeScreen), findsOneWidget);
+  });
+
+  testWidgets('Android back from another tab returns to Home', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final library = MovieLibrary(
+      await SharedPreferences.getInstance(),
+      downloadBackend: FakeDownloadBackend(),
+    );
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    await tester.pumpWidget(MovieBoxApp(library: library));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Search'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchScreen), findsOneWidget);
+
+    final handled = await tester.binding.handlePopRoute();
+    expect(handled, isTrue);
+    await tester.pumpAndSettle();
     expect(find.byType(HomeScreen), findsOneWidget);
   });
 

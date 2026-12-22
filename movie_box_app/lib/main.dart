@@ -166,6 +166,24 @@ class _MovieBoxAppState extends State<MovieBoxApp>
     }
   }
 
+  // Back must close whatever page is open on the current tab before the
+  // pushed routes give it to Android, which exits the app once only the Home
+  // page is left. Observers run before the Navigator sees the event.
+  @override
+  Future<bool> didPopRoute() async {
+    final navigator = navigatorKey.currentState;
+    if (navigator == null) return false;
+    if (navigator.canPop()) {
+      await navigator.maybePop();
+      return true;
+    }
+    if (tab != 0) {
+      selectTab(0);
+      return true;
+    }
+    return false;
+  }
+
   void updated() {
     api.close();
     setState(
@@ -367,10 +385,18 @@ class _MovieBoxAppState extends State<MovieBoxApp>
               const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () =>
                   selectTab(2),
             },
-            child: Focus(
-              autofocus: true,
-              child: Scaffold(
-                body: SafeArea(
+            child: PopScope(
+              // The phone layout shows the tabs as one page, so Back would
+              // otherwise close the app from Search or any other tab.
+              // didPopRoute handles open pages and the final exit first.
+              canPop: tab == 0,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop) selectTab(0);
+              },
+              child: Focus(
+                autofocus: true,
+                child: Scaffold(
+                  body: SafeArea(
                   child: wide
                       ? Stack(
                           children: [
@@ -426,6 +452,7 @@ class _MovieBoxAppState extends State<MovieBoxApp>
                           ),
                         ],
                       ),
+                ),
               ),
             ),
           );

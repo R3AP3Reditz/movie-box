@@ -1070,18 +1070,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void revealControls() {
     controlsTimer?.cancel();
     if (mounted && !controlsVisible) setState(() => controlsVisible = true);
-    controlsTimer = Timer(
-      Duration(seconds: desktopWindow ? 4 : 3),
-      () {
-        final playing = controller?.value.isPlaying == true;
-        if (mounted &&
-            (desktopWindow || playing) &&
-            !tvControlsFocus.hasFocus &&
-            (!videoFocus.hasFocus || videoFocus.hasPrimaryFocus)) {
-          setState(() => controlsVisible = false);
-        }
-      },
-    );
+    controlsTimer = Timer(Duration(seconds: desktopWindow ? 4 : 3), () {
+      final playing = controller?.value.isPlaying == true;
+      if (mounted &&
+          (desktopWindow || playing) &&
+          !tvControlsFocus.hasFocus &&
+          (!videoFocus.hasFocus || videoFocus.hasPrimaryFocus)) {
+        setState(() => controlsVisible = false);
+      }
+    });
   }
 
   void toggleControls() {
@@ -1301,7 +1298,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         final stage = AspectRatio(
           aspectRatio: fullscreen
               ? MediaQuery.sizeOf(context).aspectRatio
-              : (desktopWindow ? videoRatio : 16 / 9),
+              : videoRatio,
           child: _videoBody(player, panelHeight),
         );
         if (!desktopWindow || fullscreen) return stage;
