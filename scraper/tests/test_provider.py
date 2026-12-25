@@ -44,6 +44,21 @@ def test_mobile_catalog_requests_present_an_india_address():
     assert headers["X-Real-IP"] == "106.192.10.20"
 
 
+def test_mobile_failures_raise_provider_error_instead_of_escaping(monkeypatch):
+    # A deployment whose resolver cannot reach the India hosts used to crash
+    # the route with httpx.ConnectError and return a bare 500.
+    def unreachable(*args, **kwargs):
+        raise httpx.ConnectError("[Errno -2] Name or service not known")
+
+    monkeypatch.setattr(httpx, "get", unreachable)
+    monkeypatch.setattr(httpx, "request", unreachable)
+    service = MovieBoxProvider(httpx.Client(base_url="https://themoviebox.xyz", transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"code": 0, "data": {}}))))
+    with pytest.raises(ProviderError):
+        service._mobile_token()
+    with pytest.raises(ProviderError):
+        service._mobile_json("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=1")
+
+
 def test_search_rank_puts_the_official_series_ahead_of_the_same_named_stub():
     wanted = _search_key("Mr. Robot")
     official = Title(id="5136945138450711584", detail_path="mr-robot-6pNxPRjgt76", kind="series", title="Mr. Robot S1-S4", has_resource=True)

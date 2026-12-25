@@ -187,10 +187,16 @@ class MovieBoxProvider:
         with self._lock:
             if self._mobile_token_value:
                 return self._mobile_token_value
-        response = httpx.get(MOBILE_BOOT, headers=self._mobile_headers("GET", MOBILE_BOOT, None), timeout=20)
+        try:
+            response = httpx.get(MOBILE_BOOT, headers=self._mobile_headers("GET", MOBILE_BOOT, None), timeout=20)
+        except httpx.HTTPError as exc:
+            raise ProviderError("India catalog is unavailable") from exc
         if response.status_code != 200:
             raise ProviderError("India catalog is unavailable")
-        token = json.loads(response.headers.get("x-user") or "{}").get("token")
+        try:
+            token = json.loads(response.headers.get("x-user") or "{}").get("token")
+        except ValueError as exc:
+            raise ProviderError("India catalog is unavailable") from exc
         if not token:
             raise ProviderError("India catalog is unavailable")
         with self._lock:
@@ -202,10 +208,16 @@ class MovieBoxProvider:
         payload = json.dumps(body, separators=(",", ":")) if body is not None else None
         token = self._mobile_token()
         headers = self._mobile_headers(method, url, payload, token)
-        response = httpx.request(method, url, headers=headers, content=payload.encode() if payload else None, timeout=20)
+        try:
+            response = httpx.request(method, url, headers=headers, content=payload.encode() if payload else None, timeout=20)
+        except httpx.HTTPError as exc:
+            raise ProviderError("India catalog is unavailable") from exc
         if response.status_code != 200:
             raise ProviderError("India catalog is unavailable")
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderError("India catalog is unavailable") from exc
         if data.get("code") not in (0, None):
             raise ProviderError(data.get("message") or "India catalog is unavailable")
         return data.get("data") or {}
