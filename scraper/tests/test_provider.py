@@ -8,6 +8,31 @@ from scraper.app import app, provider
 from scraper.models import Title
 from scraper.provider import MovieBoxProvider, ProviderError, _search_key, _search_rank
 
+def test_playback_reports_a_locked_copy_separately_from_a_trailer():
+    trailer = {"id": "ad", "format": "MP4", "duration": 23, "size": 824720, "url": "https://cdn.test/trailer.mp4"}
+    locked = {"format": "MP4", "id": "vip", "resolution": "1080", "duration": "9186", "size": "900000000", "url": "", "vipLocked": "True"}
+    service = source({
+        ("GET", "/wefeed-h5api-bff/detail"): {"subject": {**SUBJECT, "subjectType": 1}},
+        ("GET", "/wefeed-h5api-bff/subject/play"): {"streams": [trailer]},
+        ("GET", "/wefeed-h5api-bff/subject/download"): {"downloads": [locked]},
+    })
+    with pytest.raises(ProviderError, match="locked to a paid account") as error:
+        service.playback(SUBJECT["detailPath"])
+    assert error.value.status == 404
+
+
+def test_playback_reports_a_trailer_only_copy_as_a_trailer():
+    trailer = {"id": "ad", "format": "MP4", "duration": 23, "size": 824720, "url": "https://cdn.test/trailer.mp4"}
+    service = source({
+        ("GET", "/wefeed-h5api-bff/detail"): {"subject": {**SUBJECT, "subjectType": 1}},
+        ("GET", "/wefeed-h5api-bff/subject/play"): {"streams": [trailer]},
+        ("GET", "/wefeed-h5api-bff/subject/download"): {"downloads": []},
+    })
+    with pytest.raises(ProviderError, match="trailer, not the episode") as error:
+        service.playback(SUBJECT["detailPath"])
+    assert error.value.status == 404
+
+
 def test_playback_falls_back_to_the_download_listing_when_play_only_has_the_trailer():
     trailer = {"id": "ad", "format": "MP4", "duration": 23, "size": 824720, "url": "https://cdn.test/trailer.mp4"}
     episode = {"id": "ep", "format": "MP4", "resolution": "480", "duration": "2911", "size": "225259792", "url": "https://cdn.test/episode.mp4"}

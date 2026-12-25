@@ -590,21 +590,28 @@ class MovieBoxProvider:
         usable = [item for item in rows if not self._preview_stream(item)]
         return usable or ([] if rows and all(self._preview_stream(item) for item in rows) else rows)
 
-    def _download_rows(self, detail_path: str, season: int, episode: int) -> list[dict]:
+    def _download_rows(self, detail_path: str, season: int, episode: int, subject_id: str = "") -> tuple[list[dict], bool]:
         # /subject/play answers an anonymous request with the trailer for every
         # title, whatever the season and episode. The download listing carries
         # the real episode at the same length for each season, so use it when
-        # play has nothing but a preview.
+        # play has nothing but a preview. The second value reports whether the
+        # listing held a locked copy, which explains an otherwise empty result.
+        params = {"se": season, "ep": episode}
+        params["subjectId" if str(detail_path).isdigit() else "detailPath"] = detail_path
         try:
-            data = self._data("/subject/download", params={"se": season, "ep": episode, "detailPath": detail_path}, referer=f"{BASE_URL}/movies/{detail_path}")
+            data = self._data("/subject/download", params=params, referer=f"{BASE_URL}/movies/{detail_path}")
         except ProviderError:
-            return []
+            return [], False
         rows = []
+        locked = False
         for item in data.get("downloads") or []:
-            if not item.get("url") or self._preview_stream(item):
+            if self._preview_stream(item):
+                continue
+            if not item.get("url"):
+                locked = True
                 continue
             rows.append({**item, "resolutions": item.get("resolutions") or item.get("resolution") or ""})
-        return rows
+        return rows, locked
 
     def _slug_for(self, title: Title) -> str | None:
         if title.detail_path and not str(title.detail_path).isdigit():
@@ -736,9 +743,11 @@ class MovieBoxProvider:
             preview_only = preview_only or bool(self._has_streams(mobile) and not self._stream_rows(mobile))
             rows = self._stream_rows(mobile)
         if not rows:
-            rows = self._download_rows(play_path, season, episode)
+            rows, locked = self._download_rows(play_path, season, episode, title.id)
+        if not rows and locked:
+            raise ProviderError("This copy is locked to a paid account", 404)
         if not rows and preview_only:
-            raise ProviderError("The only available copy is an ad, not the episode", 404)
+            raise ProviderError("The only available copy is a trailer, not the episode", 404)
         streams = []
         for value in rows:
             url = value.get("url")
