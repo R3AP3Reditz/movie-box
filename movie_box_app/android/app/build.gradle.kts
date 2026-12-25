@@ -35,7 +35,9 @@ tasks.configureEach {
 
 android {
     namespace = "dev.r3ap3r.movie_box_app"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_chrome_cast pulls in permission_handler_android, which requires
+    // compiling against API 37.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

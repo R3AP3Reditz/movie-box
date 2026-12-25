@@ -44,6 +44,8 @@ dependencies:
   video_player_media_kit: ^2.0.0
   media_kit_libs_linux: ^1.2.1
   media_kit_libs_windows_video: ^1.0.11
+  flutter_chrome_cast: ^2.0.0
+  permission_handler: ^13.1.1
 
 dev_dependencies:
   flutter_test:

@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
 
 import 'api.dart';
+import 'cast.dart';
 import 'desktop.dart';
 import 'download_controls.dart';
 import 'download_probe.dart';
@@ -91,6 +92,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool captionPanel = false;
   bool pipSupported = false;
   bool inPip = false;
+  StreamSubscription? _castSub;
+  bool _castBusy = false;
+  bool _castAgain = false;
+  String? _castSignature;
   bool? _pipPlaying;
   double? _pipRatio;
   bool _emulator = false;
@@ -133,6 +138,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           onPressed: chooseCaption,
           child: Text(expanded ? 'Subtitles: $captionLabel' : captionLabel),
         ),
+        if (_isAndroid) ...[const SizedBox(width: 6), castButton(compact: true)],
       ],
     );
   }
@@ -179,6 +185,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
         }
       });
       _checkPipSupport();
+      _castSub = CastController.instance.sessionStream.listen((_) {
+        if (mounted) setState(() {});
+      });
+      unawaited(CastController.instance.ensureReady());
     }
     widget.api
         .detail(widget.title.path)
@@ -382,6 +392,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           await showCaptions(text, 'Saved subtitles');
         }
       }
+      syncCast();
       if (mounted) setState(() {});
     } finally {
       switchingPlayback = false;
@@ -416,6 +427,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       });
     }
     await loadEnglish(stream);
+    syncCast();
   }
 
   Future<void> loadEnglish(MovieStream stream) async {
@@ -644,6 +656,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     captionLabel = label;
     if (remember) await widget.library.saveCaptionLanguage(label);
     await refreshCaptionFile();
+    syncCast();
   }
 
   Future<void> rememberCaptionStyle() => widget.library.saveCaptionStyle(
@@ -740,6 +753,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     onPressed: () async {
                       captionOffset -= const Duration(milliseconds: 500);
                       await refreshCaptionFile();
+                      syncCast();
                       if (mounted) setState(() {});
                     },
                     icon: const Icon(Icons.remove),
@@ -750,6 +764,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     onPressed: () async {
                       captionOffset += const Duration(milliseconds: 500);
                       await refreshCaptionFile();
+                      syncCast();
                       if (mounted) setState(() {});
                     },
                     icon: const Icon(Icons.add),
@@ -848,6 +863,167 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (choice == null || !mounted || controller == null) return;
     await controller!.setPlaybackSpeed(choice);
     setState(() => playbackSpeed = choice);
+  }
+
+  Widget castButton({bool compact = false}) {
+    final casting = CastController.instance.connected;
+    return IconButton(
+      tooltip: casting
+          ? 'Casting to ${CastController.instance.deviceName}'
+          : 'Cast',
+      onPressed: loading || actionLoading != null ? null : chooseCast,
+      visualDensity: compact ? VisualDensity.compact : null,
+      style: compact
+          ? IconButton.styleFrom(
+              backgroundColor: const Color(0xCC101010),
+              foregroundColor: Colors.white,
+              visualDensity: VisualDensity.compact,
+            )
+          : null,
+      icon: Icon(casting ? Icons.cast_connected : Icons.cast),
+    );
+  }
+
+  Future<void> chooseCast() async {
+    final player = controller;
+    if (player == null || !player.value.isInitialized) return;
+    if (!CastController.instance.supported) return;
+    revealControls();
+    if (!await CastController.instance.ensureReady()) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Chromecast is unavailable. Google Play services is required.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    final device = await showCastDevices(context);
+    if (device == null || !mounted) return;
+    await castTo(device);
+  }
+
+  Future<void> castTo(GoogleCastDevice device) async {
+    final player = controller;
+    if (player == null || !player.value.isInitialized) return;
+    setState(() => actionLoading = 'Connecting to ${device.friendlyName}');
+    try {
+      if (!await CastController.instance.connect(device)) {
+        throw StateError('Could not connect to ${device.friendlyName}.');
+      }
+      await loadCast(position: player.value.position);
+      _castSignature = _castSignatureNow();
+      if (mounted) showCue('Casting to ${device.friendlyName}');
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Cast failed: $error')));
+      }
+    } finally {
+      if (mounted) setState(() => actionLoading = null);
+    }
+    revealControls();
+  }
+
+  void syncCast() {
+    if (!_isAndroid || !CastController.instance.connected) return;
+    if (_castBusy) {
+      _castAgain = true;
+      return;
+    }
+    unawaited(_drainCast());
+  }
+
+  Future<void> _drainCast() async {
+    _castBusy = true;
+    try {
+      do {
+        _castAgain = false;
+        final signature = _castSignatureNow();
+        if (signature == _castSignature) break;
+        await loadCast();
+        _castSignature = signature;
+      } while (_castAgain && mounted);
+    } catch (_) {
+      // Casting keeps the previous load if the new one is rejected.
+    } finally {
+      _castBusy = false;
+    }
+  }
+
+  String _castSignatureNow() {
+    final stream = selected;
+    final offline = currentOffline;
+    return '${widget.title.path}:$season:$episode|'
+        '${stream?.id ?? offline?.path}|$captionLabel|'
+        '${captionOffset.inMilliseconds}';
+  }
+
+  Future<void> loadCast({Duration? position}) async {
+    final cast = CastController.instance;
+    final player = controller;
+    final stream = selected;
+    final offline = currentOffline;
+    if (player == null || !cast.connected) return;
+    if (stream == null && offline == null) return;
+    final savedPath = offline?.subtitlePath;
+    final hasSaved = savedPath != null && File(savedPath).existsSync();
+    if (captions.isEmpty && !hasSaved && stream != null) {
+      try {
+        captions = await widget.api.captions(
+          widget.title.path,
+          stream.id,
+          season,
+          episode,
+        );
+      } catch (_) {}
+    }
+    if (!mounted || !cast.connected) return;
+    final subtitles = <CastSubtitle>[
+      if (hasSaved)
+        CastSubtitle(
+          label: 'Saved subtitles',
+          language: 'en',
+          source: await File(savedPath).readAsString(),
+        ),
+      for (final caption in captions)
+        CastSubtitle(
+          label: caption.label,
+          language: caption.language,
+          url: caption.url,
+          headers: caption.headers,
+        ),
+    ];
+    final local = offline != null && File(offline.path).existsSync()
+        ? File(offline.path)
+        : null;
+    final media = await cast.server.prepare(
+      video: stream == null ? null : Uri.parse(stream.url),
+      file: local,
+      headers: stream?.headers ?? const {},
+      subtitles: subtitles,
+      shift: captionOffset,
+    );
+    final active = subtitles.indexWhere((item) => item.label == captionLabel);
+    final remote = cast.remotePosition;
+    final at =
+        position ??
+        (remote > Duration.zero ? remote : player.value.position);
+    final title = detail?.title ?? widget.title;
+    await cast.load(
+      media: media,
+      contentId: '${widget.title.path}:$season:$episode:${media.token}',
+      title: '${title.title}${season > 0 ? ' · S$season E$episode' : ''}',
+      duration: player.value.duration,
+      position: at,
+      playbackRate: playbackSpeed,
+      activeTrack: active < 0 ? null : media.tracks[active].id,
+    );
+    if (mounted && controller != null) await controller!.pause();
   }
 
   RelativeRect? qualityMenuPosition;
@@ -1739,6 +1915,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                     onPressed: toggleFullscreen,
                                     icon: const Icon(Icons.fullscreen_exit),
                                   ),
+                                if (_isAndroid) castButton(),
                                 IconButton(
                                   tooltip:
                                       widget.library.bookmarks.containsKey(
@@ -1979,6 +2156,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    _castSub?.cancel();
     if (_isAndroid) {
       _pipChannel.setMethodCallHandler(null);
       if (pipSupported) {
@@ -2277,6 +2455,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     onPressed: chooseCaption,
                     icon: const Icon(Icons.closed_caption),
                   ),
+                  if (_isAndroid) castButton(),
                   Builder(
                     builder: (buttonContext) => IconButton(
                       tooltip: 'Quality',
