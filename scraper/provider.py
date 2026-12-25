@@ -287,9 +287,21 @@ class MovieBoxProvider:
         # ones and rejects a plain HTTP client. Replaying a rejected request
         # with Chrome's TLS and header fingerprint asks for the same JSON a
         # browser receives.
-        from curl_cffi import requests as browser
+        from curl_cffi import CurlOpt, requests as browser
         headers = {**self.headers, **({"Referer": referer} if referer else {}), **(extra_headers or {})}
-        response = browser.request(method, BASE_URL + API_PATH + path, params=params, json=body, headers=headers, impersonate="chrome131", timeout=20)
+        # curl_cffi decodes header values as ASCII, so a raw-byte value is sent
+        # to libcurl directly instead.
+        raw = [key for key, value in headers.items() if isinstance(key, bytes) or isinstance(value, bytes)]
+        options = None
+        if raw:
+            lines = []
+            for key, value in headers.items():
+                name = key if isinstance(key, bytes) else key.encode()
+                val = value if isinstance(value, bytes) else str(value).encode()
+                lines.append(name + b": " + val)
+            headers = {key: value for key, value in headers.items() if key not in raw}
+            options = {CurlOpt.HTTPHEADER: lines}
+        response = browser.request(method, BASE_URL + API_PATH + path, params=params, json=body, headers=headers, impersonate="chrome131", timeout=20, curl_options=options)
         if response.status_code == 404:
             raise ProviderError("Title not found", 404)
         if response.status_code >= 400:
@@ -573,7 +585,9 @@ class MovieBoxProvider:
         params = {"se": season, "ep": episode, "detailPath": detail_path, "streamSignType": 1, "supportCodecs[h264]": 1}
         if subject_id:
             params["subjectId"] = subject_id
-        return self._data("/subject/play", params=params, referer=f"{BASE_URL}/movies/{detail_path}")
+        # The site's player sends this exact header value, including the
+        # non-breaking space; without it the API answers with the trailer only.
+        return self._data("/subject/play", params=params, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers={b"x-fetc-url": b"h5sec\xa0"})
 
     def _has_streams(self, data: dict) -> bool:
         return any(item.get("url") for item in (data.get("streams") or []) + (data.get("dash") or []) + (data.get("hls") or []))
@@ -751,7 +765,10 @@ class MovieBoxProvider:
         streams = []
         for value in rows:
             url = value.get("url")
-            streams.append(Stream(id=str(value.get("id") or ""), format=value.get("format") or "", resolutions=str(value.get("resolutions") or ""), codec=value.get("codecName"), size_bytes=_number(value.get("size")), duration_seconds=_number(value.get("duration")), url=url, request_headers={"Referer": title_page, "Origin": BASE_URL}, vip_locked=bool(value.get("vipLocked"))))
+            headers = {"Referer": title_page, "Origin": BASE_URL}
+            if value.get("signHeaderKey") and value.get("signCookie"):
+                headers[value["signHeaderKey"]] = value["signCookie"]
+            streams.append(Stream(id=str(value.get("id") or ""), format=value.get("format") or "", resolutions=str(value.get("resolutions") or ""), codec=value.get("codecName"), size_bytes=_number(value.get("size")), duration_seconds=_number(value.get("duration")), url=url, request_headers=headers, vip_locked=bool(value.get("vipLocked"))))
         return Playback(title_id=title.id, season=season, episode=episode, streams=streams, limited=bool(data.get("limited")), vip_locked=bool(data.get("vipLocked")), max_resolution=_number((data.get("playConfig") or {}).get("maxResolution")))
 
     def captions(self, detail_path: str, stream_id: str, season: int = 0, episode: int = 0) -> list[Caption]:

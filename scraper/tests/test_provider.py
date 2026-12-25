@@ -74,6 +74,50 @@ def test_playback_skips_a_trailer_and_uses_the_full_episode():
     assert [stream.id for stream in playback.streams] == ["ep"]
 
 
+def test_playback_asks_the_site_player_for_every_resolution():
+    # The site's player sends x-fetc-url with a raw non-breaking space; without
+    # it the API answers with the trailer only.
+    seen = {}
+
+    def play(request):
+        seen["headers"] = request.headers.raw
+        return {
+            "streams": [{"id": "hd", "format": "MP4", "resolutions": "1080", "duration": 3906, "size": 1764535968, "url": "https://cdn.test/hd.mp4"}],
+            "dash": [{"id": "dash", "format": "DASH", "resolutions": "1080,720,480", "duration": 3905, "size": 2487795160, "url": "https://cdn.test/index.mpd", "signHeaderKey": "X-MB-Token", "signCookie": "Edge-Cache-Cookie=abc"}],
+        }
+
+    service = source({
+        ("GET", "/wefeed-h5api-bff/detail"): {"subject": {**SUBJECT, "subjectType": 1}},
+        ("GET", "/wefeed-h5api-bff/subject/play"): play,
+    })
+    playback = service.playback(SUBJECT["detailPath"])
+    assert (b"x-fetc-url", b"h5sec\xa0") in seen["headers"]
+    assert [stream.resolutions for stream in playback.streams] == ["1080", "1080,720,480"]
+    assert playback.streams[1].request_headers["X-MB-Token"] == "Edge-Cache-Cookie=abc"
+
+
+def test_playback_keeps_the_raw_header_when_replaying_with_a_browser_fingerprint(monkeypatch):
+    from curl_cffi import CurlOpt
+
+    def transport(request):
+        if request.url.path.endswith("/detail"):
+            return httpx.Response(200, json={"code": 0, "data": {"subject": {**SUBJECT, "subjectType": 1}}})
+        return httpx.Response(403)
+
+    service = MovieBoxProvider(httpx.Client(base_url="https://themoviebox.xyz", transport=httpx.MockTransport(transport)))
+    monkeypatch.setattr(service, "_mobile_enabled", lambda: True)
+    seen = {}
+
+    def browser_request(method, url, **kwargs):
+        seen.update(kwargs)
+        return httpx.Response(200, json={"code": 0, "data": {"streams": [{"id": "hd", "format": "MP4", "resolutions": "1080", "duration": 3906, "size": 1764535968, "url": "https://cdn.test/hd.mp4"}]}})
+
+    monkeypatch.setattr("curl_cffi.requests.request", browser_request)
+    playback = service.playback(SUBJECT["detailPath"])
+    assert [stream.resolutions for stream in playback.streams] == ["1080"]
+    assert b"x-fetc-url: h5sec\xa0" in seen["curl_options"][CurlOpt.HTTPHEADER]
+
+
 def test_mobile_catalog_requests_present_an_india_address():
     service = MovieBoxProvider(httpx.Client(base_url="https://themoviebox.xyz", transport=httpx.MockTransport(lambda request: httpx.Response(404))))
     headers = service._mobile_headers("POST", "https://api3.aoneroom.com/wefeed-mobile-bff/subject-api/search", "{}")
