@@ -590,6 +590,22 @@ class MovieBoxProvider:
         usable = [item for item in rows if not self._preview_stream(item)]
         return usable or ([] if rows and all(self._preview_stream(item) for item in rows) else rows)
 
+    def _download_rows(self, detail_path: str, season: int, episode: int) -> list[dict]:
+        # /subject/play answers an anonymous request with the trailer for every
+        # title, whatever the season and episode. The download listing carries
+        # the real episode at the same length for each season, so use it when
+        # play has nothing but a preview.
+        try:
+            data = self._data("/subject/download", params={"se": season, "ep": episode, "detailPath": detail_path}, referer=f"{BASE_URL}/movies/{detail_path}")
+        except ProviderError:
+            return []
+        rows = []
+        for item in data.get("downloads") or []:
+            if not item.get("url") or self._preview_stream(item):
+                continue
+            rows.append({**item, "resolutions": item.get("resolutions") or item.get("resolution") or ""})
+        return rows
+
     def _slug_for(self, title: Title) -> str | None:
         if title.detail_path and not str(title.detail_path).isdigit():
             return title.detail_path
@@ -719,6 +735,8 @@ class MovieBoxProvider:
                 mobile = {}
             preview_only = preview_only or bool(self._has_streams(mobile) and not self._stream_rows(mobile))
             rows = self._stream_rows(mobile)
+        if not rows:
+            rows = self._download_rows(play_path, season, episode)
         if not rows and preview_only:
             raise ProviderError("The only available copy is an ad, not the episode", 404)
         streams = []

@@ -8,6 +8,18 @@ from scraper.app import app, provider
 from scraper.models import Title
 from scraper.provider import MovieBoxProvider, ProviderError, _search_key, _search_rank
 
+def test_playback_falls_back_to_the_download_listing_when_play_only_has_the_trailer():
+    trailer = {"id": "ad", "format": "MP4", "duration": 23, "size": 824720, "url": "https://cdn.test/trailer.mp4"}
+    episode = {"id": "ep", "format": "MP4", "resolution": "480", "duration": "2911", "size": "225259792", "url": "https://cdn.test/episode.mp4"}
+    service = source({
+        ("GET", "/wefeed-h5api-bff/detail"): {"subject": {**SERIES, "subjectType": 2}},
+        ("GET", "/wefeed-h5api-bff/subject/play"): {"streams": [trailer]},
+        ("GET", "/wefeed-h5api-bff/subject/download"): {"downloads": [episode, {**episode, "id": "vip", "resolution": "1080", "url": ""}]},
+    })
+    result = service.playback(SERIES["detailPath"], 1, 1)
+    assert [(stream.resolutions, stream.duration_seconds, stream.size_bytes) for stream in result.streams] == [("480", 2911, 225259792)]
+
+
 def test_playback_skips_a_trailer_and_uses_the_full_episode():
     trailer = {"id": "ad", "format": "MP4", "resolutions": "1080", "duration": 23, "size": 824720, "url": "https://cdn.test/trailer.mp4"}
     episode = {"id": "ep", "format": "MP4", "resolutions": "1080", "duration": 3906, "size": 614938782, "url": "https://cdn.test/episode.mp4"}
@@ -105,6 +117,10 @@ SERIES = {**SUBJECT, "subjectId": "456", "subjectType": 2, "title": "Example Ser
 def source(responses):
     def handler(request):
         key = (request.method, request.url.path)
+        if key not in responses:
+            # An unmocked route answers with no data instead of failing the
+            # request, so a new fallback cannot break an unrelated test.
+            return httpx.Response(200, json={"code": 0, "data": {}})
         value = responses[key]
         if callable(value):
             value = value(request)
