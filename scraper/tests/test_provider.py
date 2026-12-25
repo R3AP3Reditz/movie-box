@@ -44,6 +44,34 @@ def test_mobile_catalog_requests_present_an_india_address():
     assert headers["X-Real-IP"] == "106.192.10.20"
 
 
+def test_detail_replays_a_refused_request_with_a_browser_fingerprint(monkeypatch):
+    # The France VPS was served 403 for detail where an Indian address was
+    # served JSON, which surfaced to the app as a generic 502.
+    subject = {"subjectId": "1", "subjectType": 1, "title": "Recovered", "detailPath": "recovered-abc"}
+    service = MovieBoxProvider(httpx.Client(base_url="https://themoviebox.xyz", transport=httpx.MockTransport(lambda request: httpx.Response(403))))
+    monkeypatch.setattr(service, "_mobile_enabled", lambda: True)
+
+    def browser_request(method, url, **kwargs):
+        return httpx.Response(200, json={"code": 0, "data": {"subject": subject}})
+
+    monkeypatch.setattr("curl_cffi.requests.request", browser_request)
+    assert service.detail("recovered-abc").title.title == "Recovered"
+
+
+def test_detail_replays_a_rejected_json_code_with_a_browser_fingerprint(monkeypatch):
+    # A region block can arrive as HTTP 200 with a non-zero code rather than
+    # an error status, and that path must retry too.
+    subject = {"subjectId": "1", "subjectType": 1, "title": "Recovered", "detailPath": "recovered-abc"}
+    service = MovieBoxProvider(httpx.Client(base_url="https://themoviebox.xyz", transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"code": 403, "message": "blocked"}))))
+    monkeypatch.setattr(service, "_mobile_enabled", lambda: True)
+
+    def browser_request(method, url, **kwargs):
+        return httpx.Response(200, json={"code": 0, "data": {"subject": subject}})
+
+    monkeypatch.setattr("curl_cffi.requests.request", browser_request)
+    assert service.detail("recovered-abc").title.title == "Recovered"
+
+
 def test_mobile_failures_raise_provider_error_instead_of_escaping(monkeypatch):
     # A deployment whose resolver cannot reach the India hosts used to crash
     # the route with httpx.ConnectError and return a bare 500.
@@ -389,6 +417,22 @@ def test_detail_playback_captions_and_api_contract(params):
             assert client.get("/v1/browse?page=0").status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+def test_numeric_detail_path_uses_the_website_api_with_a_subject_id(monkeypatch):
+    # Search returns numeric subject ids. /detail rejects them as a detailPath
+    # with 400 "empty SubjectId", which the app saw as a generic 502.
+    seen = []
+    subject = {"subjectId": "6896930809018993816", "subjectType": 1, "title": "Masters", "detailPath": "masters-Spto8z01ud8"}
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"code": 0, "data": {"subject": subject, "stars": []}})
+
+    service = MovieBoxProvider(httpx.Client(base_url="https://themoviebox.xyz", transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(service, "_mobile_enabled", lambda: False)
+    assert service.detail("6896930809018993816").title.title == "Masters"
+    assert seen == [{"subjectId": "6896930809018993816"}]
 
 
 @pytest.mark.parametrize("subject_type", [1, 2, 7, 0])

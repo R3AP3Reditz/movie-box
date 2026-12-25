@@ -282,15 +282,50 @@ class MovieBoxProvider:
             return response
         raise ProviderError("Provider unavailable")
 
-    def _data(self, path: str, *, params=None, body=None, referer=None, extra_headers=None) -> dict:
-        response = self._request("POST" if body is not None else "GET", API_PATH + path, params=params, body=body, referer=referer, extra_headers=extra_headers)
+    def _browser_data(self, method: str, path: str, *, params=None, body=None, referer=None, extra_headers=None) -> dict:
+        # The upstream answers hosting addresses differently from residential
+        # ones and rejects a plain HTTP client. Replaying a rejected request
+        # with Chrome's TLS and header fingerprint asks for the same JSON a
+        # browser receives.
+        from curl_cffi import requests as browser
+        headers = {**self.headers, **({"Referer": referer} if referer else {}), **(extra_headers or {})}
+        response = browser.request(method, BASE_URL + API_PATH + path, params=params, json=body, headers=headers, impersonate="chrome131", timeout=20)
+        if response.status_code == 404:
+            raise ProviderError("Title not found", 404)
+        if response.status_code >= 400:
+            raise ProviderError(f"Provider returned HTTP {response.status_code}")
         try:
             payload = response.json()
         except ValueError as exc:
             raise ProviderError("Provider returned invalid JSON") from exc
         if payload.get("code") != 0:
-            raise ProviderError("Provider rejected the request")
+            raise ProviderError(payload.get("message") or "Provider rejected the request")
         return payload.get("data") or {}
+
+    def _data(self, path: str, *, params=None, body=None, referer=None, extra_headers=None) -> dict:
+        method = "POST" if body is not None else "GET"
+
+        def read(response) -> dict:
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise ProviderError("Provider returned invalid JSON") from exc
+            if payload.get("code") != 0:
+                raise ProviderError(payload.get("message") or "Provider rejected the request")
+            return payload.get("data") or {}
+
+        try:
+            response = self._request(method, API_PATH + path, params=params, body=body, referer=referer, extra_headers=extra_headers)
+            return read(response)
+        except ProviderError as exc:
+            # A hosting address is refused with a 403 or a JSON code, not only
+            # with a 5xx, so retry any rejection before giving up.
+            if exc.status != 502 or not self._mobile_enabled():
+                raise
+            try:
+                return self._browser_data(method, path, params=params, body=body, referer=referer, extra_headers=extra_headers)
+            except Exception:
+                raise exc
 
     def _cached(self, key: str, fetch):
         now = time.monotonic()
@@ -569,7 +604,10 @@ class MovieBoxProvider:
 
     def _probe_seasons(self, detail_path: str, subject_id: str) -> list[Season]:
         seasons = []
+        deadline = time.monotonic() + 20
         for number in range(1, 21):
+            if seasons and time.monotonic() > deadline:
+                break
             opening = self._play_data(detail_path, subject_id, number, 1)
             if not self._has_streams(opening):
                 break
@@ -601,8 +639,11 @@ class MovieBoxProvider:
                     return self._mobile_detail(detail_path)
                 except ProviderError:
                     pass
+            # A numeric subject id is not a detail path: /detail answers it with
+            # 400 "empty SubjectId", which reached the app as a generic 502.
+            key = "subjectId" if detail_path.isdigit() else "detailPath"
             try:
-                data = self._data("/detail", params={"detailPath": detail_path})
+                data = self._data("/detail", params={key: detail_path})
             except ProviderError as exc:
                 if exc.status != 404:
                     raise
@@ -611,6 +652,13 @@ class MovieBoxProvider:
                 if not subject:
                     raise
                 title = _title(subject)
+                # Probing every episode costs minutes on a long series, which
+                # exceeds the client's timeout. The phone API answers at once.
+                if title.kind != "movie" and str(title.id).isdigit() and self._mobile_enabled():
+                    try:
+                        return self._mobile_detail(str(title.id))
+                    except ProviderError:
+                        pass
                 seasons = [] if title.kind == "movie" else self._probe_seasons(detail_path, title.id)
                 return Detail(title=title, cast=[], seasons=seasons, dubs=[], trailer_url=None)
             subject = data.get("subject")
