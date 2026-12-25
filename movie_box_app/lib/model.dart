@@ -122,8 +122,10 @@ class MovieDetail {
   final List<MovieSeason> seasons;
   final List<MovieTitle> dubs;
   final List<MoviePerson> cast;
+  final String? trailerUrl;
   MovieDetail.fromJson(Map<String, dynamic> data)
     : title = MovieTitle.fromJson(data['title'] as Map<String, dynamic>),
+      trailerUrl = data['trailer_url'] as String?,
       cast = (data['cast'] as List? ?? [])
           .whereType<Map>()
           .map((e) => MoviePerson.fromJson(Map<String, dynamic>.from(e)))
@@ -163,7 +165,7 @@ class MovieStream {
   final String id, format, resolution, url;
   final Map<String, String> headers;
   final int? size;
-  final bool locked;
+  final bool locked, trailer;
   MovieStream.fromJson(Map<String, dynamic> data)
     : id = '${data['id'] ?? ''}',
       format = '${data['format'] ?? ''}',
@@ -173,7 +175,9 @@ class MovieStream {
         (key, value) => MapEntry('$key', '$value'),
       ),
       size = data['size_bytes'] as int?,
-      locked = data['vip_locked'] == true;
+      locked = data['vip_locked'] == true,
+      trailer = data['trailer'] == true;
+  String get label => trailer ? 'Trailer' : '${resolution}p';
 }
 
 class MoviePlayback {

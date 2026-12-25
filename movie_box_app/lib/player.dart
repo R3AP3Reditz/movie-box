@@ -27,6 +27,7 @@ class PlayerScreen extends StatefulWidget {
   final int season, episode;
   final SavedDownload? offline;
   final bool resume;
+  final bool trailer;
   const PlayerScreen({
     super.key,
     required this.api,
@@ -36,6 +37,7 @@ class PlayerScreen extends StatefulWidget {
     required this.episode,
     this.offline,
     this.resume = true,
+    this.trailer = false,
   });
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -113,6 +115,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return saved;
   }
 
+  List<MovieStream> playableStreams(MoviePlayback? source) => (source?.streams ?? [])
+      .where((s) => s.format.toUpperCase() == 'MP4' && !s.locked)
+      .toList()
+    ..sort((a, b) {
+      if (a.trailer != b.trailer) return a.trailer ? 1 : -1;
+      return (int.tryParse(b.resolution) ?? 0).compareTo(
+        int.tryParse(a.resolution) ?? 0,
+      );
+    });
+
   Widget playbackMenu({required bool expanded}) {
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -153,7 +165,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void refreshDownloads() {
     if (!mounted) return;
-    final saved = preferLocal ? localDownload() : null;
+    final saved = preferLocal && !widget.trailer ? localDownload() : null;
     if (saved != null &&
         currentOffline?.path != saved.path &&
         controller != null &&
@@ -272,7 +284,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
           // Keep the platform's default video view.
         }
       }
-      final saved = preferLocal ? (localDownload() ?? currentOffline) : null;
+      final saved = preferLocal && !widget.trailer
+          ? (localDownload() ?? currentOffline)
+          : null;
       if (saved != null) {
         if (!await File(saved.path).exists()) {
           throw ApiException(
@@ -286,21 +300,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
           season,
           episode,
         );
-        final streams =
-            playback!.streams
-                .where((s) => s.format.toUpperCase() == 'MP4' && !s.locked)
-                .toList()
-              ..sort(
-                (a, b) => (int.tryParse(b.resolution) ?? 0).compareTo(
-                  int.tryParse(a.resolution) ?? 0,
-                ),
-              );
+        final streams = playableStreams(playback);
         if (streams.isEmpty) {
           throw ApiException('No playable MP4 stream is available.');
         }
-        await selectStream(streams.first, resume: false);
+        final chosen = widget.trailer
+            ? (streams.where((s) => s.trailer).firstOrNull ?? streams.first)
+            : streams.first;
+        await selectStream(chosen, resume: false);
       }
-      final ready = preferLocal ? localDownload() : null;
+      final ready = preferLocal && !widget.trailer ? localDownload() : null;
       if (ready != null && currentOffline?.path != ready.path) {
         await playLocal(ready, resume: false);
       }
@@ -473,7 +482,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void savePosition() {
     final player = controller;
-    if (player == null || !player.value.isInitialized) return;
+    if (player == null ||
+        !player.value.isInitialized ||
+        selected?.trailer == true) {
+      return;
+    }
     final position = player.value.position.inSeconds;
     if (position > 0) {
       widget.library.record(
@@ -1055,9 +1068,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       return;
     }
     if (!mounted) return;
-    final streams = playback!.streams
-        .where((s) => s.format.toUpperCase() == 'MP4' && !s.locked)
-        .toList();
+    final streams = playableStreams(playback);
     if (streams.isEmpty) return;
     final choice = desktopWindow
         ? await showMenu<MovieStream>(
@@ -1066,13 +1077,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 qualityMenuPosition ?? const RelativeRect.fromLTRB(0, 0, 0, 0),
             constraints: const BoxConstraints(minWidth: 148, maxWidth: 168),
             items: [
-              for (final stream in streams.reversed)
+              for (final stream in streams)
                 PopupMenuItem(
                   value: stream,
                   height: 36,
                   child: Row(
                     children: [
-                      Expanded(child: Text('${stream.resolution}p')),
+                      Expanded(child: Text(stream.label)),
                       if (stream.id == selected?.id)
                         const Icon(Icons.check, size: 16),
                     ],
@@ -1087,9 +1098,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 shrinkWrap: true,
                 children: [
                   const ListTile(title: Text('Playback quality')),
-                  for (final stream in streams.reversed)
+                  for (final stream in streams)
                     ListTile(
-                      title: Text('${stream.resolution}p'),
+                      title: Text(stream.label),
                       trailing: stream.id == selected?.id
                           ? const Icon(Icons.check)
                           : null,
@@ -1111,7 +1122,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
         episode,
       );
       final stream = fresh.streams.firstWhere(
-        (s) => s.format == choice.format && s.resolution == choice.resolution,
+        (s) =>
+            s.format == choice.format &&
+            s.resolution == choice.resolution &&
+            s.trailer == choice.trailer,
       );
       await selectStream(stream);
       playback = fresh;
@@ -1149,9 +1163,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
         () => widget.api.playback(widget.title.path, season, episode),
       );
       if (!mounted) return;
-      final streams = fresh.streams
-          .where((s) => s.format.toUpperCase() == 'MP4' && !s.locked)
-          .toList();
+      final streams = playableStreams(
+        fresh,
+      ).where((s) => !s.trailer).toList();
       if (streams.isEmpty) {
         throw ApiException('No downloadable MP4 stream is available.');
       }
@@ -1162,9 +1176,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
             shrinkWrap: true,
             children: [
               const ListTile(title: Text('Download quality')),
-              for (final item in streams.reversed)
+              for (final item in streams)
                 ListTile(
-                  title: Text('${item.resolution}p'),
+                  title: Text(item.label),
                   subtitle: Text(
                     item.size == null
                         ? 'MP4'
@@ -2050,7 +2064,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                           OutlinedButton(
                                             onPressed: chooseQuality,
                                             child: Text(
-                                              'Quality ${currentOffline?.resolution ?? selected?.resolution ?? ''}p',
+                                              currentOffline != null
+                                                  ? 'Quality ${currentOffline!.resolution}p'
+                                                  : (selected?.trailer == true
+                                                        ? 'Trailer'
+                                                        : 'Quality ${selected?.resolution ?? ''}p'),
                                             ),
                                           ),
                                           const SizedBox(width: 8),
@@ -2682,7 +2700,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   [
                     if (season > 0) 'Season $season · Episode $episode',
                     currentOffline == null
-                        ? '${selected?.resolution ?? ''}p'
+                        ? (selected?.trailer == true
+                              ? 'Trailer'
+                              : '${selected?.resolution ?? ''}p')
                         : 'Offline ${currentOffline!.resolution}p',
                     'Subtitles $captionLabel',
                   ].join('   ·   '),
@@ -2747,7 +2767,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   OutlinedButton.icon(
                     onPressed: chooseQuality,
                     icon: const Icon(Icons.high_quality),
-                    label: Text('Quality ${selected?.resolution ?? ''}p'),
+                    label: Text(
+                      selected?.trailer == true
+                          ? 'Trailer'
+                          : 'Quality ${selected?.resolution ?? ''}p',
+                    ),
                   ),
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
@@ -3014,7 +3038,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                                   Icons.high_quality,
                                                 ),
                                                 label: Text(
-                                                  'Quality ${selected?.resolution ?? ''}p',
+                                                  selected?.trailer == true
+                                                      ? 'Trailer'
+                                                      : 'Quality ${selected?.resolution ?? ''}p',
                                                 ),
                                               ),
                                           ],
@@ -3042,7 +3068,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                           horizontal: 18,
                                         ),
                                         child: Text(
-                                          '${currentOffline == null ? '${selected?.resolution ?? ''}p' : 'Offline · ${currentOffline!.resolution}p'}  ·  Subtitles: $captionLabel',
+                                          '${currentOffline == null ? (selected?.trailer == true ? 'Trailer' : '${selected?.resolution ?? ''}p') : 'Offline · ${currentOffline!.resolution}p'}  ·  Subtitles: $captionLabel',
                                           style: const TextStyle(
                                             color: Color(0xFFBCC8C9),
                                           ),

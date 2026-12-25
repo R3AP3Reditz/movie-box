@@ -133,7 +133,7 @@ class CastServer {
     _video = video;
     _file = file;
     _headers = downloadRequestHeaders(headers)
-      ..putIfAbsent('Referer', () => 'https://themoviebox.xyz/');
+      ..putIfAbsent('Referer', () => 'https://movieboxwatch.com/');
     _subs = List.of(subtitles);
     _srtCache.clear();
     _shift = shift;

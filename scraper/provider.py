@@ -12,7 +12,8 @@ import httpx
 
 from .models import Caption, CatalogFilters, Detail, Dub, Episode, FilterGroup, FilterValue, Home, Page, Playback, Ranking, Season, Section, Stream, Title
 
-BASE_URL = "https://themoviebox.xyz"
+BASE_URL = "https://movieboxwatch.com"
+HOST = "movieboxwatch.com"
 API_PATH = "/wefeed-h5api-bff"
 MOBILE_API = "https://api3.aoneroom.com"
 MOBILE_BOOT = "https://apig.inmoviebox.com/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
@@ -352,7 +353,7 @@ class MovieBoxProvider:
 
     def home(self) -> Home:
         def load() -> Home:
-            upstream = _sections(self._data("/home", params={"host": "themoviebox.xyz"}))
+            upstream = _sections(self._data("/home", params={"host": HOST}))
             movies = self.catalog("movies", 1).items
             series = self.catalog("series", 1).items
             trending = next((section.items for section in upstream.sections if "trend" in section.title.casefold()), None)
@@ -394,7 +395,7 @@ class MovieBoxProvider:
         tabs = {"movies": 2, "midnight": 9}
         if name not in tabs:
             raise ProviderError("Collection not found", 404)
-        return self._cached(f"collection:{name}", lambda: _sections(self._data("/tab-operating", params={"tabId": tabs[name], "host": "themoviebox.xyz"})))
+        return self._cached(f"collection:{name}", lambda: _sections(self._data("/tab-operating", params={"tabId": tabs[name], "host": HOST})))
 
     def browse(self, page: int = 1, kind: str | None = None, tab: str | None = None) -> Page:
         selected_tab = tab or ("movies" if kind == "movie" else "home")
@@ -489,7 +490,7 @@ class MovieBoxProvider:
         raise ProviderError("Search unavailable")
 
     def _official_search_html(self, keyword: str) -> str:
-        # Same page as https://themoviebox.xyz/newWeb/searchResult. A plain HTTP
+        # Same page as https://movieboxwatch.com/newWeb/searchResult. A plain HTTP
         # client from a hosting address gets a different page, so match Chrome.
         if self._mobile_enabled():
             try:
@@ -600,9 +601,10 @@ class MovieBoxProvider:
         return 0 < duration <= 30 and (size == 0 or size < 5_000_000)
 
     def _stream_rows(self, data: dict) -> list[dict]:
-        rows = [item for item in (data.get("streams") or []) + (data.get("dash") or []) + (data.get("hls") or []) if item.get("url")]
-        usable = [item for item in rows if not self._preview_stream(item)]
-        return usable or ([] if rows and all(self._preview_stream(item) for item in rows) else rows)
+        return [item for item in (data.get("streams") or []) + (data.get("dash") or []) + (data.get("hls") or []) if item.get("url")]
+
+    def _usable_rows(self, rows: list[dict]) -> list[dict]:
+        return [item for item in rows if not self._preview_stream(item) and not item.get("_trailer")]
 
     def _download_rows(self, detail_path: str, season: int, episode: int, subject_id: str = "") -> tuple[list[dict], bool]:
         # /subject/play answers an anonymous request with the trailer for every
@@ -726,7 +728,8 @@ class MovieBoxProvider:
         return Page(items=items, page=page, next_page=page + 1 if len(items) == 12 else None, has_more=len(items) == 12)
 
     def playback(self, detail_path: str, season: int = 0, episode: int = 0) -> Playback:
-        title = self.detail(detail_path).title
+        detail = self.detail(detail_path)
+        title = detail.title
         if title.kind == "movie":
             season, episode = 0, 0
         if title.kind in ("series", "short_series") and (season < 1 or episode < 1):
@@ -738,37 +741,45 @@ class MovieBoxProvider:
         except ProviderError:
             data = {}
         rows = self._stream_rows(data)
-        if not rows and play_path == detail_path and str(detail_path).isdigit():
+        if not self._usable_rows(rows) and play_path == detail_path and str(detail_path).isdigit():
             slug = self._slug_for(title)
             if slug and slug != play_path:
                 try:
                     data = self._play_data(slug, title.id, season, episode)
                     play_path = slug
                     title_page = f"{BASE_URL}/movies/{play_path}"
-                    rows = self._stream_rows(data)
+                    rows = self._stream_rows(data) + [row for row in rows if self._preview_stream(row)]
                 except ProviderError:
-                    rows = []
-        preview_only = bool(self._has_streams(data) and not rows)
-        if not rows and str(title.id).isdigit() and self._mobile_enabled():
+                    pass
+        if not self._usable_rows(rows) and str(title.id).isdigit() and self._mobile_enabled():
             try:
                 mobile = self._mobile_json("GET", f"/wefeed-mobile-bff/subject-api/play-info?subjectId={title.id}&se={season}&ep={episode}")
             except ProviderError:
                 mobile = {}
-            preview_only = preview_only or bool(self._has_streams(mobile) and not self._stream_rows(mobile))
-            rows = self._stream_rows(mobile)
-        if not rows:
-            rows, locked = self._download_rows(play_path, season, episode, title.id)
-        if not rows and locked:
-            raise ProviderError("This copy is locked to a paid account", 404)
-        if not rows and preview_only:
-            raise ProviderError("The only available copy is a trailer, not the episode", 404)
+            rows.extend(self._stream_rows(mobile))
+        if not self._usable_rows(rows):
+            downloads, locked = self._download_rows(play_path, season, episode, title.id)
+            rows.extend(downloads)
+            if not self._usable_rows(rows) and locked:
+                raise ProviderError("This copy is locked to a paid account", 404)
+        trailer_url = detail.trailer_url
+        if trailer_url and all(row.get("url") != trailer_url for row in rows):
+            rows.append({"id": "trailer", "format": "MP4", "url": trailer_url, "_trailer": True})
+        unique = []
+        seen = set()
+        for row in rows:
+            if row.get("url") in seen:
+                continue
+            seen.add(row.get("url"))
+            unique.append(row)
+        rows = sorted(unique, key=lambda row: self._preview_stream(row) or bool(row.get("_trailer")))
         streams = []
         for value in rows:
             url = value.get("url")
             headers = {"Referer": title_page, "Origin": BASE_URL}
             if value.get("signHeaderKey") and value.get("signCookie"):
                 headers[value["signHeaderKey"]] = value["signCookie"]
-            streams.append(Stream(id=str(value.get("id") or ""), format=value.get("format") or "", resolutions=str(value.get("resolutions") or ""), codec=value.get("codecName"), size_bytes=_number(value.get("size")), duration_seconds=_number(value.get("duration")), url=url, request_headers=headers, vip_locked=bool(value.get("vipLocked"))))
+            streams.append(Stream(id=str(value.get("id") or ""), format=value.get("format") or "", resolutions=str(value.get("resolutions") or ""), codec=value.get("codecName"), size_bytes=_number(value.get("size")), duration_seconds=_number(value.get("duration")), url=url, request_headers=headers, vip_locked=bool(value.get("vipLocked")), trailer=bool(value.get("_trailer")) or self._preview_stream(value)))
         return Playback(title_id=title.id, season=season, episode=episode, streams=streams, limited=bool(data.get("limited")), vip_locked=bool(data.get("vipLocked")), max_resolution=_number((data.get("playConfig") or {}).get("maxResolution")))
 
     def captions(self, detail_path: str, stream_id: str, season: int = 0, episode: int = 0) -> list[Caption]:

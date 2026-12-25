@@ -21,16 +21,15 @@ def test_playback_reports_a_locked_copy_separately_from_a_trailer():
     assert error.value.status == 404
 
 
-def test_playback_reports_a_trailer_only_copy_as_a_trailer():
+def test_playback_returns_the_trailer_when_it_is_the_only_copy():
     trailer = {"id": "ad", "format": "MP4", "duration": 23, "size": 824720, "url": "https://cdn.test/trailer.mp4"}
     service = source({
         ("GET", "/wefeed-h5api-bff/detail"): {"subject": {**SUBJECT, "subjectType": 1}},
         ("GET", "/wefeed-h5api-bff/subject/play"): {"streams": [trailer]},
         ("GET", "/wefeed-h5api-bff/subject/download"): {"downloads": []},
     })
-    with pytest.raises(ProviderError, match="trailer, not the episode") as error:
-        service.playback(SUBJECT["detailPath"])
-    assert error.value.status == 404
+    result = service.playback(SUBJECT["detailPath"])
+    assert [(stream.url, stream.trailer) for stream in result.streams] == [("https://cdn.test/trailer.mp4", True)]
 
 
 def test_playback_falls_back_to_the_download_listing_when_play_only_has_the_trailer():
@@ -42,36 +41,28 @@ def test_playback_falls_back_to_the_download_listing_when_play_only_has_the_trai
         ("GET", "/wefeed-h5api-bff/subject/download"): {"downloads": [episode, {**episode, "id": "vip", "resolution": "1080", "url": ""}]},
     })
     result = service.playback(SERIES["detailPath"], 1, 1)
-    assert [(stream.resolutions, stream.duration_seconds, stream.size_bytes) for stream in result.streams] == [("480", 2911, 225259792)]
+    assert [(stream.resolutions, stream.duration_seconds, stream.size_bytes, stream.trailer) for stream in result.streams] == [("480", 2911, 225259792, False), ("", 23, 824720, True)]
 
 
-def test_playback_skips_a_trailer_and_uses_the_full_episode():
+def test_playback_keeps_the_trailer_alongside_the_full_episode():
     trailer = {"id": "ad", "format": "MP4", "resolutions": "1080", "duration": 23, "size": 824720, "url": "https://cdn.test/trailer.mp4"}
     episode = {"id": "ep", "format": "MP4", "resolutions": "1080", "duration": 3906, "size": 614938782, "url": "https://cdn.test/episode.mp4"}
+    service = source({
+        ("GET", "/wefeed-h5api-bff/detail"): {"subject": {**SERIES, "subjectType": 2}},
+        ("GET", "/wefeed-h5api-bff/subject/play"): {"streams": [trailer, episode]},
+    })
+    playback = service.playback(SERIES["detailPath"], 1, 1)
+    assert [(stream.id, stream.trailer) for stream in playback.streams] == [("ep", False), ("ad", True)]
 
-    def play(request):
-        path = request.url.params["detailPath"]
-        streams = [episode] if path == "mr-robot-6pNxPRjgt76" else [trailer]
-        return httpx.Response(200, json={"code": 0, "data": {"streams": streams}})
 
-    def handler(request):
-        if request.url.path.endswith("/detail"):
-            return httpx.Response(200, json={"code": 0, "data": {"subject": {**SERIES, "subjectId": "5136945138450711584", "detailPath": "5136945138450711584", "title": "Mr. Robot"}}})
-        if request.url.path.endswith("/subject/play"):
-            return play(request)
-        if request.url.path.endswith("/subject/search-suggest"):
-            return httpx.Response(200, json={"code": 0, "data": {"items": [{"word": "Mr. Robot series"}]}})
-        if request.url.path == "/newWeb/searchResult":
-            return httpx.Response(404)
-        if request.url.path.endswith("/subject/trending"):
-            return httpx.Response(200, headers={"x-user": json.dumps({"token": "guest"})}, json={"code": 0, "data": {}})
-        if request.url.path.endswith("/subject/search"):
-            return httpx.Response(200, json={"code": 0, "data": {"items": [{**SERIES, "subjectId": "5136945138450711584", "title": "Mr. Robot", "detailPath": "mr-robot-6pNxPRjgt76"}], "pager": {"hasMore": False}}})
-        raise AssertionError(request.url)
-
-    service = MovieBoxProvider(httpx.Client(base_url="https://themoviebox.xyz", transport=httpx.MockTransport(handler)))
-    playback = service.playback("5136945138450711584", 1, 1)
-    assert [stream.id for stream in playback.streams] == ["ep"]
+def test_playback_includes_the_detail_trailer_alongside_the_full_episode():
+    episode = {"id": "ep", "format": "MP4", "resolutions": "1080", "duration": 3906, "size": 614938782, "url": "https://cdn.test/episode.mp4"}
+    service = source({
+        ("GET", "/wefeed-h5api-bff/detail"): {"subject": {**SUBJECT, "subjectType": 1, "trailer": {"videoAddress": {"url": "https://cdn.test/trailer.mp4", "duration": 23, "size": 824720}}}},
+        ("GET", "/wefeed-h5api-bff/subject/play"): {"streams": [episode]},
+    })
+    result = service.playback(SUBJECT["detailPath"])
+    assert [(stream.url, stream.trailer) for stream in result.streams] == [("https://cdn.test/episode.mp4", False), ("https://cdn.test/trailer.mp4", True)]
 
 
 def test_playback_asks_the_site_player_for_every_resolution():

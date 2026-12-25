@@ -94,6 +94,7 @@ class Stream(BaseModel):
     url: str
     request_headers: dict[str, str] = Field(default_factory=dict)
     vip_locked: bool = False
+    trailer: bool = False
 
 
 class Playback(BaseModel):

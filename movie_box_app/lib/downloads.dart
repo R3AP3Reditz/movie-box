@@ -258,6 +258,7 @@ Map<String, dynamic> _streamJson(MovieStream stream) => {
   'request_headers': stream.headers,
   'size_bytes': stream.size,
   'vip_locked': stream.locked,
+  'trailer': stream.trailer,
 };
 
 Map<String, dynamic> _captionJson(MovieCaption caption) => {
@@ -446,7 +447,8 @@ class _DownloadCoordinator {
         (stream) =>
             stream.format == task._stream!.format &&
             stream.resolution == task._stream!.resolution &&
-            !stream.locked,
+            !stream.locked &&
+            !stream.trailer,
         orElse: () => throw ApiException(
           'The selected download quality is no longer available.',
         ),

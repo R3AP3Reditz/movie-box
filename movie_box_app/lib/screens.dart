@@ -1543,7 +1543,11 @@ class _DetailScreenState extends State<DetailScreen> {
     }).toList();
   }
 
-  Future<void> play(MovieTitle title, {SavedDownload? offline}) async {
+  Future<void> play(
+    MovieTitle title, {
+    SavedDownload? offline,
+    bool trailer = false,
+  }) async {
     openPage(
       context,
       (_) => PlayerScreen(
@@ -1552,8 +1556,9 @@ class _DetailScreenState extends State<DetailScreen> {
         title: title,
         season: season,
         episode: episode,
-        offline: offline,
+        offline: trailer ? null : offline,
         resume: false,
+        trailer: trailer,
       ),
     ).then((_) {
       if (mounted) setState(() {});
@@ -1582,7 +1587,10 @@ class _DetailScreenState extends State<DetailScreen> {
       );
       if (!mounted) return;
       final choices = playback.streams
-          .where((s) => s.format.toUpperCase() == 'MP4' && !s.locked)
+          .where(
+            (s) =>
+                s.format.toUpperCase() == 'MP4' && !s.locked && !s.trailer,
+          )
           .toList();
       if (choices.isEmpty) {
         throw ApiException('No downloadable MP4 stream is available.');
@@ -1597,7 +1605,7 @@ class _DetailScreenState extends State<DetailScreen> {
               const ListTile(title: Text('Download quality')),
               for (final stream in choices.reversed)
                 ListTile(
-                  title: Text('${stream.resolution}p'),
+                  title: Text(stream.label),
                   subtitle: Text(
                     stream.size == null
                         ? 'MP4'
@@ -1809,6 +1817,19 @@ class _DetailScreenState extends State<DetailScreen> {
                                                   label: const Text('Play'),
                                                 ),
                                                 const SizedBox(width: 10),
+                                                if (detail.trailerUrl != null) ...[
+                                                  OutlinedButton.icon(
+                                                    onPressed: () => play(
+                                                      title,
+                                                      trailer: true,
+                                                    ),
+                                                    icon: const Icon(
+                                                      Icons.play_circle_outline,
+                                                    ),
+                                                    label: const Text('Trailer'),
+                                                  ),
+                                                  const SizedBox(width: 10),
+                                                ],
                                                 OutlinedButton.icon(
                                                   onPressed:
                                                       busy ||
@@ -1938,6 +1959,22 @@ class _DetailScreenState extends State<DetailScreen> {
                                       label: const Text('Play'),
                                     ),
                                   ),
+                                  if (detail.trailerUrl != null) ...[
+                                    const SizedBox(height: 8),
+                                    ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: wide ? 320 : double.infinity,
+                                      ),
+                                      child: OutlinedButton.icon(
+                                        onPressed: () =>
+                                            play(title, trailer: true),
+                                        icon: const Icon(
+                                          Icons.play_circle_outline,
+                                        ),
+                                        label: const Text('Play trailer'),
+                                      ),
+                                    ),
+                                  ],
                                   const SizedBox(height: 8),
                                   OutlinedButton.icon(
                                     onPressed: () =>

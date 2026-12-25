@@ -123,6 +123,8 @@ class _Fixture {
   final requests = <Uri>[];
   bool hasServerSeasons = true;
   bool isMovie = false;
+  bool withTrailer = false;
+  String? trailerUrl;
   Completer<void>? metadataGate;
   Completer<void>? playbackGate;
   bool failPlayback = false;
@@ -169,6 +171,16 @@ class _Fixture {
                       'https://video.example.test/s$season-e$episode-${item.$1}.mp4?revision=${requests.length}',
                   'request_headers': {'Referer': 'https://origin.example.test'},
                 },
+              if (withTrailer)
+                {
+                  'id': 'trailer-$season-$episode',
+                  'format': 'MP4',
+                  'resolutions': '',
+                  'vip_locked': false,
+                  'trailer': true,
+                  'url': 'https://video.example.test/trailer.mp4',
+                  'request_headers': {'Referer': 'https://origin.example.test'},
+                },
             ],
           }),
           200,
@@ -178,6 +190,7 @@ class _Fixture {
       return http.Response(
         jsonEncode({
           'title': title.toJson(),
+          'trailer_url': trailerUrl,
           'seasons': [
             if (isMovie)
               _movieResourceBucket
@@ -297,6 +310,7 @@ Future<void> _mount(
   SavedDownload? offline,
   int season = 1,
   int episode = 2,
+  bool trailer = false,
 }) async {
   await _mountScreen(
     tester,
@@ -307,6 +321,7 @@ Future<void> _mount(
       season: season,
       episode: episode,
       offline: offline,
+      trailer: trailer,
     ),
     size: size,
   );
@@ -1455,6 +1470,68 @@ void main() {
       });
     },
   );
+
+  testWidgets('trailer stream is offered alongside full episodes and plays', (
+    tester,
+  ) async {
+    fixture.withTrailer = true;
+    await _mount(tester, fixture);
+    expect(
+      fixture.platform.sources[_controller(tester).playerId]!.uri,
+      contains('s1-e2-1080.mp4'),
+    );
+    await tester.tap(find.textContaining('Quality ').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Playback quality'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Trailer'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ListTile, 'Trailer'));
+    await _until(
+      tester,
+      () =>
+          (fixture
+                  .platform
+                  .sources[_controller(tester).playerId]!
+                  .uri ??
+              '')
+              .contains('trailer.mp4') &&
+          find.text('Playback quality').evaluate().isEmpty &&
+          find.text('Trailer').evaluate().isNotEmpty,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Trailer'), findsOneWidget);
+  });
+
+  testWidgets('trailer playback opens the trailer stream directly', (
+    tester,
+  ) async {
+    fixture.withTrailer = true;
+    await _mount(tester, fixture, trailer: true);
+    final player = _controller(tester);
+    expect(
+      fixture.platform.sources[player.playerId]!.uri,
+      contains('trailer.mp4'),
+    );
+    expect(find.text('Trailer'), findsOneWidget);
+  });
+
+  testWidgets('details trailer button opens the trailer', (tester) async {
+    fixture.isMovie = true;
+    fixture.withTrailer = true;
+    fixture.trailerUrl = 'https://video.example.test/trailer.mp4';
+    await _mountDetails(tester, fixture);
+    final trailer = find.widgetWithText(OutlinedButton, 'Play trailer');
+    await tester.ensureVisible(trailer);
+    await tester.tap(trailer);
+    await _waitForPlayback(tester);
+    expect(
+      tester.widget<PlayerScreen>(find.byType(PlayerScreen)).trailer,
+      isTrue,
+    );
+    expect(
+      fixture.platform.sources[_controller(tester).playerId]!.uri,
+      contains('trailer.mp4'),
+    );
+  });
 
   testWidgets('video surface remote keys pause, resume, and clamp seeks', (
     tester,
