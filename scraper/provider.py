@@ -15,6 +15,10 @@ from .models import Caption, CatalogFilters, Detail, Dub, Episode, FilterGroup, 
 BASE_URL = "https://movieboxwatch.com"
 HOST = "movieboxwatch.com"
 API_PATH = "/wefeed-h5api-bff"
+# The site's player sends both header values, including the trailing
+# non-breaking space; without x-fetch-thief the API answers with the 23-second
+# update notice as the only stream.
+_SITE_HEADERS = {b"x-fetc-url": b"h5sec\xa0", b"x-fetch-thief": b"everyday\xa0"}
 MOBILE_API = "https://api3.aoneroom.com"
 MOBILE_BOOT = "https://apig.inmoviebox.com/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
 # Public app signing key used by the India MovieBox client. The website search
@@ -586,9 +590,7 @@ class MovieBoxProvider:
         params = {"se": season, "ep": episode, "detailPath": detail_path, "streamSignType": 1, "supportCodecs[h264]": 1}
         if subject_id:
             params["subjectId"] = subject_id
-        # The site's player sends this exact header value, including the
-        # non-breaking space; without it the API answers with the trailer only.
-        return self._data("/subject/play", params=params, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers={b"x-fetc-url": b"h5sec\xa0"})
+        return self._data("/subject/play", params=params, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers=_SITE_HEADERS)
 
     def _has_streams(self, data: dict) -> bool:
         return any(item.get("url") for item in (data.get("streams") or []) + (data.get("dash") or []) + (data.get("hls") or []))
@@ -615,7 +617,7 @@ class MovieBoxProvider:
         params = {"se": season, "ep": episode}
         params["subjectId" if str(detail_path).isdigit() else "detailPath"] = detail_path
         try:
-            data = self._data("/subject/download", params=params, referer=f"{BASE_URL}/movies/{detail_path}")
+            data = self._data("/subject/download", params=params, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers=_SITE_HEADERS)
         except ProviderError:
             return [], False
         rows = []
@@ -673,17 +675,17 @@ class MovieBoxProvider:
             raise ProviderError("Invalid detail path", 422)
 
         def load():
-            if detail_path.isdigit() and self._mobile_enabled():
-                try:
-                    return self._mobile_detail(detail_path)
-                except ProviderError:
-                    pass
             # A numeric subject id is not a detail path: /detail answers it with
             # 400 "empty SubjectId", which reached the app as a generic 502.
             key = "subjectId" if detail_path.isdigit() else "detailPath"
             try:
-                data = self._data("/detail", params={key: detail_path})
+                data = self._data("/detail", params={key: detail_path}, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers=_SITE_HEADERS)
             except ProviderError as exc:
+                if detail_path.isdigit() and self._mobile_enabled():
+                    try:
+                        return self._mobile_detail(detail_path)
+                    except ProviderError:
+                        pass
                 if exc.status != 404:
                     raise
                 with self._lock:
@@ -787,5 +789,5 @@ class MovieBoxProvider:
         stream = next((x for x in playback.streams if x.id == stream_id), None)
         if not stream:
             raise ProviderError("Stream not found for this title", 404)
-        data = self._data("/subject/caption", params={"format": stream.format, "id": stream_id, "subjectId": playback.title_id, "detailPath": detail_path}, referer=f"{BASE_URL}/movies/{detail_path}")
+        data = self._data("/subject/caption", params={"format": stream.format, "id": stream_id, "subjectId": playback.title_id, "detailPath": detail_path}, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers=_SITE_HEADERS)
         return [Caption(language=x.get("lan") or "", label=x.get("lanName") or "", format=urlparse(x.get("url") or "").path.rsplit(".", 1)[-1].lower(), url=x.get("url") or "", size_bytes=_number(x.get("size")), delay_ms=_number(x.get("delay")) or 0, request_headers={"Referer": f"{BASE_URL}/movies/{detail_path}"}) for x in data.get("captions") or [] if x.get("url")]

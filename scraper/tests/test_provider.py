@@ -66,8 +66,9 @@ def test_playback_includes_the_detail_trailer_alongside_the_full_episode():
 
 
 def test_playback_asks_the_site_player_for_every_resolution():
-    # The site's player sends x-fetc-url with a raw non-breaking space; without
-    # it the API answers with the trailer only.
+    # The site's player sends x-fetc-url and x-fetch-thief with a raw
+    # non-breaking space; without them the API answers with the update notice
+    # as the only stream.
     seen = {}
 
     def play(request):
@@ -83,6 +84,7 @@ def test_playback_asks_the_site_player_for_every_resolution():
     })
     playback = service.playback(SUBJECT["detailPath"])
     assert (b"x-fetc-url", b"h5sec\xa0") in seen["headers"]
+    assert (b"x-fetch-thief", b"everyday\xa0") in seen["headers"]
     assert [stream.resolutions for stream in playback.streams] == ["1080", "1080,720,480"]
     assert playback.streams[1].request_headers["X-MB-Token"] == "Edge-Cache-Cookie=abc"
 
