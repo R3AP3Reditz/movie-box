@@ -23,7 +23,8 @@ Copy `.env.example` only on first setup so you do not overwrite existing configu
 | --- | --- | --- |
 | `SCRAPER_BIND` | `127.0.0.1` | Host interface on which Compose publishes port 8000 |
 | `SCRAPER_API_TOKEN` | Empty | When set, `/v1/` requests require `Authorization: Bearer <token>` |
-| `MOVIEBOX_ACCOUNT_MAIL` | Empty | Optional confirmed MovieBox account email; with the password it signs the scraper in, which unlocks the titles the guest preview caps at 15 minutes |
+| `MOVIEBOX_ACCOUNTS` | Empty | Optional confirmed MovieBox accounts, one per line as `mail\|password\|country`; used in turn and each unlocks titles the guest preview caps at 15 minutes |
+| `MOVIEBOX_ACCOUNT_MAIL` | Empty | Single-account form: MovieBox account email |
 | `MOVIEBOX_ACCOUNT_PASSWORD` | Empty | Password for that MovieBox account |
 | `MOVIEBOX_ACCOUNT_COUNTRY` | `404` | Country MCC the account was registered with |
 

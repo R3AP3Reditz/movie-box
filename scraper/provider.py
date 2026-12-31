@@ -173,6 +173,8 @@ class MovieBoxProvider:
         self._lock = threading.Lock()
         self._guest_token_value: str | None = None
         self._mobile_token_value: str | None = None
+        self._mobile_account_token_values: list[str] | None = None
+        self._mobile_token_index = 0
         self._mobile_device = secrets.token_hex(16)
         self.headers = {"Referer": f"{BASE_URL}/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "Accept-Language": "en-US,en;q=0.9", "X-Request-Lang": "en", "X-Forwarded-For": _CATALOG_IP, "X-Real-IP": _CATALOG_IP}
 
@@ -202,40 +204,73 @@ class MovieBoxProvider:
         return headers
 
     def _mobile_token(self) -> str:
+        token = self._mobile_account_token()
+        if token:
+            return token
         with self._lock:
             if self._mobile_token_value:
                 return self._mobile_token_value
-        token = self._mobile_account_token()
+        try:
+            response = httpx.request("POST", MOBILE_LOGIN, headers=self._mobile_headers("POST", MOBILE_LOGIN, "{}"), content=b"{}", timeout=20)
+        except httpx.HTTPError as exc:
+            raise ProviderError("India catalog is unavailable") from exc
+        if response.status_code != 200:
+            raise ProviderError("India catalog is unavailable")
+        try:
+            token = ((response.json().get("data") or {}).get("token"))
+        except ValueError as exc:
+            raise ProviderError("India catalog is unavailable") from exc
         if not token:
-            try:
-                response = httpx.request("POST", MOBILE_LOGIN, headers=self._mobile_headers("POST", MOBILE_LOGIN, "{}"), content=b"{}", timeout=20)
-            except httpx.HTTPError as exc:
-                raise ProviderError("India catalog is unavailable") from exc
-            if response.status_code != 200:
-                raise ProviderError("India catalog is unavailable")
-            try:
-                token = ((response.json().get("data") or {}).get("token"))
-            except ValueError as exc:
-                raise ProviderError("India catalog is unavailable") from exc
-            if not token:
-                raise ProviderError("India catalog is unavailable")
+            raise ProviderError("India catalog is unavailable")
         with self._lock:
             self._mobile_token_value = token
         return token
 
+    def _mobile_accounts(self) -> list[tuple[str, str, str]]:
+        # One account per line as mail|password|country. A single
+        # MOVIEBOX_ACCOUNT_MAIL/PASSWORD pair is kept for older setups.
+        accounts = []
+        raw = os.getenv("MOVIEBOX_ACCOUNTS", "")
+        for line in re.split(r"[\n;]+", raw):
+            parts = line.strip().split("|")
+            if len(parts) >= 2 and parts[0].strip() and parts[1].strip():
+                accounts.append((parts[0].strip(), parts[1].strip(), (parts[2].strip() if len(parts) > 2 and parts[2].strip() else os.getenv("MOVIEBOX_ACCOUNT_COUNTRY", "404"))))
+        mail = os.getenv("MOVIEBOX_ACCOUNT_MAIL", "")
+        password = os.getenv("MOVIEBOX_ACCOUNT_PASSWORD", "")
+        if mail and password:
+            accounts.append((mail, password, os.getenv("MOVIEBOX_ACCOUNT_COUNTRY", "404")))
+        return accounts
+
+    def _mobile_account_tokens(self) -> list[str]:
+        with self._lock:
+            if self._mobile_account_token_values is not None:
+                return self._mobile_account_token_values
+        tokens = []
+        for mail, password, country in self._mobile_accounts():
+            body = json.dumps({"mail": mail, "password": password, "authType": 1, "country": country}, separators=(",", ":"))
+            try:
+                response = httpx.request("POST", MOBILE_ACCOUNT_LOGIN, headers=self._mobile_headers("POST", MOBILE_ACCOUNT_LOGIN, body), content=body.encode(), timeout=20)
+                token = (response.json().get("data") or {}).get("token")
+            except (httpx.HTTPError, ValueError):
+                token = None
+            if token:
+                tokens.append(token)
+        with self._lock:
+            self._mobile_account_token_values = tokens
+            self._mobile_token_index = 0
+        return tokens
+
     def _mobile_account_token(self) -> str | None:
         # A confirmed free account is not treated as a guest, so titles the
         # visitor preview caps at 15 minutes come back as the whole film.
-        mail = os.getenv("MOVIEBOX_ACCOUNT_MAIL", "")
-        password = os.getenv("MOVIEBOX_ACCOUNT_PASSWORD", "")
-        if not mail or not password:
+        # Several accounts are used in turn so no single one carries all load.
+        tokens = self._mobile_account_tokens()
+        if not tokens:
             return None
-        body = json.dumps({"mail": mail, "password": password, "authType": 1, "country": os.getenv("MOVIEBOX_ACCOUNT_COUNTRY", "404")}, separators=(",", ":"))
-        try:
-            response = httpx.request("POST", MOBILE_ACCOUNT_LOGIN, headers=self._mobile_headers("POST", MOBILE_ACCOUNT_LOGIN, body), content=body.encode(), timeout=20)
-            return (response.json().get("data") or {}).get("token") or None
-        except (httpx.HTTPError, ValueError):
-            return None
+        with self._lock:
+            index = self._mobile_token_index % len(tokens)
+            self._mobile_token_index = index + 1
+        return tokens[index]
 
     def _mobile_json(self, method: str, path: str, body: dict | None = None) -> dict:
         url = MOBILE_API + path
