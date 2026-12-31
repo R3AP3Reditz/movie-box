@@ -28,13 +28,14 @@ class _VideoPlatform extends VideoPlayerPlatform {
   final seeks = <(int, Duration)>[];
   bool failNext = false;
   bool autoInitialize = true;
+  Size videoSize = const Size(1920, 1080);
 
   void initializePlayer(int playerId) {
     events[playerId]!.add(
       VideoEvent(
         eventType: VideoEventType.initialized,
         duration: const Duration(minutes: 10),
-        size: const Size(1920, 1080),
+        size: videoSize,
       ),
     );
   }
@@ -560,6 +561,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls.where((call) => call.method == 'setFullscreen').last.arguments, false);
     expect(find.byType(AppBar), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('Linux portrait video keeps the dock controls clickable', (tester) async {
+    fixture.platform.videoSize = const Size(720, 1280);
+    await _mountScreen(
+      tester,
+      PlayerScreen(
+        api: fixture.api,
+        library: fixture.library,
+        title: fixture.title,
+        season: 1,
+        episode: 2,
+      ),
+      size: const Size(1400, 900),
+    );
+    await _until(tester, () => find.byType(VideoPlayer).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    final video = tester.getRect(find.byType(VideoPlayer));
+    final speed = tester.getRect(find.byTooltip('Speed'));
+    expect(video.width, lessThan(video.height));
+    expect(speed.center.dx, greaterThan(video.right));
+    expect(find.byTooltip('Speed').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Quality').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Fullscreen').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Speed'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1.25x'));
+    await tester.pumpAndSettle();
+    expect(_controller(tester).value.playbackSpeed, 1.25);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant({TargetPlatform.linux}));
 

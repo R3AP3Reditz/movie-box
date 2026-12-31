@@ -1492,18 +1492,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
           child: _videoBody(player, panelHeight),
         );
         if (!desktopWindow || fullscreen) return stage;
-        return SizedBox(
-          width: double.infinity,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.62,
-              ),
-              child: stage,
-            ),
-          ),
-        );
+        // The desktop shell sizes its own player box; filling it keeps the
+        // controls hit-testable when a portrait video leaves black bars.
+        return _videoBody(player, panelHeight);
       },
     ),
   );
