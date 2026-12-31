@@ -23,6 +23,9 @@ Copy `.env.example` only on first setup so you do not overwrite existing configu
 | --- | --- | --- |
 | `SCRAPER_BIND` | `127.0.0.1` | Host interface on which Compose publishes port 8000 |
 | `SCRAPER_API_TOKEN` | Empty | When set, `/v1/` requests require `Authorization: Bearer <token>` |
+| `MOVIEBOX_ACCOUNT_MAIL` | Empty | Optional confirmed MovieBox account email; with the password it signs the scraper in, which unlocks the titles the guest preview caps at 15 minutes |
+| `MOVIEBOX_ACCOUNT_PASSWORD` | Empty | Password for that MovieBox account |
+| `MOVIEBOX_ACCOUNT_COUNTRY` | `404` | Country MCC the account was registered with |
 
 Generate a token locally, for example with `openssl rand -hex 32`, and store it only in your local `.env` and the client settings. Do not post its output or commit the file. Set the token before exposing the port beyond localhost.
 

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import threading
@@ -21,6 +22,7 @@ API_PATH = "/wefeed-h5api-bff"
 _SITE_HEADERS = {b"x-fetc-url": b"h5sec\xa0", b"x-fetch-thief": b"everyday\xa0"}
 MOBILE_API = "https://api6.aoneroom.com"
 MOBILE_LOGIN = MOBILE_API + "/wefeed-mobile-bff/user-api/visitor-login"
+MOBILE_ACCOUNT_LOGIN = MOBILE_API + "/wefeed-mobile-bff/user-api/login/v2"
 # Public app signing key used by the MovieBox mobile client. The website search
 # page omits some series, including Mr. Robot, when the request comes from a
 # hosting provider. This client sends region US and still returns them.
@@ -203,21 +205,37 @@ class MovieBoxProvider:
         with self._lock:
             if self._mobile_token_value:
                 return self._mobile_token_value
-        try:
-            response = httpx.request("POST", MOBILE_LOGIN, headers=self._mobile_headers("POST", MOBILE_LOGIN, "{}"), content=b"{}", timeout=20)
-        except httpx.HTTPError as exc:
-            raise ProviderError("India catalog is unavailable") from exc
-        if response.status_code != 200:
-            raise ProviderError("India catalog is unavailable")
-        try:
-            token = ((response.json().get("data") or {}).get("token"))
-        except ValueError as exc:
-            raise ProviderError("India catalog is unavailable") from exc
+        token = self._mobile_account_token()
         if not token:
-            raise ProviderError("India catalog is unavailable")
+            try:
+                response = httpx.request("POST", MOBILE_LOGIN, headers=self._mobile_headers("POST", MOBILE_LOGIN, "{}"), content=b"{}", timeout=20)
+            except httpx.HTTPError as exc:
+                raise ProviderError("India catalog is unavailable") from exc
+            if response.status_code != 200:
+                raise ProviderError("India catalog is unavailable")
+            try:
+                token = ((response.json().get("data") or {}).get("token"))
+            except ValueError as exc:
+                raise ProviderError("India catalog is unavailable") from exc
+            if not token:
+                raise ProviderError("India catalog is unavailable")
         with self._lock:
             self._mobile_token_value = token
         return token
+
+    def _mobile_account_token(self) -> str | None:
+        # A confirmed free account is not treated as a guest, so titles the
+        # visitor preview caps at 15 minutes come back as the whole film.
+        mail = os.getenv("MOVIEBOX_ACCOUNT_MAIL", "")
+        password = os.getenv("MOVIEBOX_ACCOUNT_PASSWORD", "")
+        if not mail or not password:
+            return None
+        body = json.dumps({"mail": mail, "password": password, "authType": 1, "country": os.getenv("MOVIEBOX_ACCOUNT_COUNTRY", "404")}, separators=(",", ":"))
+        try:
+            response = httpx.request("POST", MOBILE_ACCOUNT_LOGIN, headers=self._mobile_headers("POST", MOBILE_ACCOUNT_LOGIN, body), content=body.encode(), timeout=20)
+            return (response.json().get("data") or {}).get("token") or None
+        except (httpx.HTTPError, ValueError):
+            return None
 
     def _mobile_json(self, method: str, path: str, body: dict | None = None) -> dict:
         url = MOBILE_API + path
@@ -756,7 +774,7 @@ class MovieBoxProvider:
                 if not link or link.split("?", 1)[0] in seen:
                     continue
                 seen.add(link.split("?", 1)[0])
-                rows.append({**item, "url": link, "format": item.get("format") or "MP4", "resolutions": str(item.get("resolution") or ""), "_mobile": True})
+                rows.append({**item, "url": link, "id": str(item.get("resourceId") or ""), "format": item.get("format") or "MP4", "resolutions": str(item.get("resolution") or ""), "_mobile": True})
         return rows
 
     def playback(self, detail_path: str, season: int = 0, episode: int = 0) -> Playback:
@@ -826,5 +844,20 @@ class MovieBoxProvider:
         stream = next((x for x in playback.streams if x.id == stream_id), None)
         if not stream:
             raise ProviderError("Stream not found for this title", 404)
-        data = self._data("/subject/caption", params={"format": stream.format, "id": stream_id, "subjectId": playback.title_id, "detailPath": detail_path}, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers=_SITE_HEADERS)
-        return [Caption(language=x.get("lan") or "", label=x.get("lanName") or "", format=urlparse(x.get("url") or "").path.rsplit(".", 1)[-1].lower(), url=x.get("url") or "", size_bytes=_number(x.get("size")), delay_ms=_number(x.get("delay")) or 0, request_headers={"Referer": f"{BASE_URL}/movies/{detail_path}"}) for x in data.get("captions") or [] if x.get("url")]
+        rows = []
+        try:
+            data = self._data("/subject/caption", params={"format": stream.format, "id": stream_id, "subjectId": playback.title_id, "detailPath": detail_path}, referer=f"{BASE_URL}/movies/{detail_path}", extra_headers=_SITE_HEADERS)
+            rows = data.get("captions") or []
+        except ProviderError:
+            pass
+        if not rows and str(playback.title_id).isdigit() and stream_id:
+            # Mobile stream ids come from play-info or a resource row; the app
+            # resolves both through its caption routes.
+            for path in (f"/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId={playback.title_id}&resourceId={stream_id}", f"/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId={playback.title_id}&streamId={stream_id}"):
+                try:
+                    rows = self._mobile_json("GET", path).get("extCaptions") or []
+                except ProviderError:
+                    rows = []
+                if rows:
+                    break
+        return [Caption(language=x.get("lan") or "", label=x.get("lanName") or "", format=urlparse(x.get("url") or "").path.rsplit(".", 1)[-1].lower(), url=x.get("url") or "", size_bytes=_number(x.get("size")), delay_ms=_number(x.get("delay")) or 0, request_headers={"Referer": f"{BASE_URL}/movies/{detail_path}"}) for x in rows if x.get("url")]
