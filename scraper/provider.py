@@ -19,12 +19,21 @@ API_PATH = "/wefeed-h5api-bff"
 # non-breaking space; without x-fetch-thief the API answers with the 23-second
 # update notice as the only stream.
 _SITE_HEADERS = {b"x-fetc-url": b"h5sec\xa0", b"x-fetch-thief": b"everyday\xa0"}
-MOBILE_API = "https://api3.aoneroom.com"
-MOBILE_BOOT = "https://apig.inmoviebox.com/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
-# Public app signing key used by the India MovieBox client. The website search
+MOBILE_API = "https://api6.aoneroom.com"
+MOBILE_LOGIN = MOBILE_API + "/wefeed-mobile-bff/user-api/visitor-login"
+# Public app signing key used by the MovieBox mobile client. The website search
 # page omits some series, including Mr. Robot, when the request comes from a
-# hosting provider. This client sends region IN and still returns them.
-_MOBILE_SECRET = base64.b64decode(base64.b64decode("NzZpUmwwN3MweFNOOWpxbUVXQXQ3OUVCSlp1bElRSXNWNjRGWnIyTw=="))
+# hosting provider. This client sends region US and still returns them.
+_MOBILE_SECRET = bytes.fromhex("efa891974eecd3148df63aa611602defd101259ba521022c57ae0566bd8e")
+# The client stamps every request with a build tag: the stock APK's signing
+# certificate, the word "oneroom" and the request time. Without x-client-build
+# the API answers the playback routes with a 23-second "update your app" notice
+# for every title, so the tag is what lets full streams through.
+_MOBILE_CERT = "03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410"
+_MOBILE_BUILD_SALT = "oneroom"
+_MOBILE_VERSION = "4.0.04.1112.03"
+_MOBILE_VERSION_CODE = 50020134
+_MOBILE_AGENT = f"com.community.oneroom/{_MOBILE_VERSION_CODE} (Linux; U; Android 13; en_US; M2012K11AG; Build/TQ2A.230405.003; Cronet/135.0.7012.3)"
 # The catalog follows X-Forwarded-For. A France VPS otherwise receives a
 # different list that keeps "Mr. Robot Digital After Show" and drops the series.
 _CATALOG_IP = "106.192.10.20"
@@ -182,8 +191,10 @@ class MovieBoxProvider:
         body_hash = hashlib.md5(body_bytes[:102400]).hexdigest() if body_bytes else ""
         canonical = "\n".join(["GET" if method == "GET" else "POST", "application/json", "application/json", body_length, str(timestamp), body_hash, canonical_url])
         signature = base64.b64encode(hmac.new(_MOBILE_SECRET, canonical.encode(), hashlib.md5).digest()).decode()
-        info = {"package_name": "com.community.mbox.in", "version_name": "4.0.03.0920.03", "version_code": 50020130, "os": "android", "os_version": "14", "device_id": self._mobile_device, "region": "IN", "timezone": "Asia/Calcutta"}
-        headers = {"user-agent": "com.community.mbox.in/50020130 (Linux; U; Android 14; en_IN)", "accept": "application/json", "content-type": "application/json", "x-client-token": f"{timestamp},{hashlib.md5(str(timestamp)[::-1].encode()).hexdigest()}", "x-tr-signature": f"{timestamp}|2|{signature}", "x-client-info": json.dumps(info, separators=(",", ":")), "x-client-status": "0", "X-Forwarded-For": _CATALOG_IP, "X-Real-IP": _CATALOG_IP}
+        stamp = f"{timestamp // 1000}{timestamp % 1000:03d}000{secrets.randbelow(1000)}"
+        build = f"{stamp}.{hashlib.md5((_MOBILE_CERT + _MOBILE_BUILD_SALT + stamp).encode()).hexdigest()}"
+        info = {"package_name": "com.community.oneroom", "version_name": _MOBILE_VERSION, "version_code": _MOBILE_VERSION_CODE, "os": "android", "os_version": "13", "install_ch": "ps", "device_id": self._mobile_device, "install_store": "ps", "gaid": self._mobile_device, "brand": "Xiaomi", "model": "M2012K11AG", "system_language": "en", "net": "NETWORK_WIFI", "region": "US", "timezone": "Asia/Kolkata", "sp_code": "40401", "X-Play-Mode": "2"}
+        headers = {"user-agent": _MOBILE_AGENT, "accept": "application/json", "content-type": "application/json", "x-client-token": f"{timestamp},{hashlib.md5(str(timestamp)[::-1].encode()).hexdigest()}", "x-tr-signature": f"{timestamp}|2|{signature}", "x-client-build": build, "x-client-info": json.dumps(info, separators=(",", ":")), "x-client-status": "0", "X-Forwarded-For": _CATALOG_IP, "X-Real-IP": _CATALOG_IP}
         if token:
             headers["authorization"] = f"Bearer {token}"
         return headers
@@ -193,13 +204,13 @@ class MovieBoxProvider:
             if self._mobile_token_value:
                 return self._mobile_token_value
         try:
-            response = httpx.get(MOBILE_BOOT, headers=self._mobile_headers("GET", MOBILE_BOOT, None), timeout=20)
+            response = httpx.request("POST", MOBILE_LOGIN, headers=self._mobile_headers("POST", MOBILE_LOGIN, "{}"), content=b"{}", timeout=20)
         except httpx.HTTPError as exc:
             raise ProviderError("India catalog is unavailable") from exc
         if response.status_code != 200:
             raise ProviderError("India catalog is unavailable")
         try:
-            token = json.loads(response.headers.get("x-user") or "{}").get("token")
+            token = ((response.json().get("data") or {}).get("token"))
         except ValueError as exc:
             raise ProviderError("India catalog is unavailable") from exc
         if not token:
@@ -729,6 +740,25 @@ class MovieBoxProvider:
         items = [_title(x) for x in data.get("items") or []]
         return Page(items=items, page=page, next_page=page + 1 if len(items) == 12 else None, has_more=len(items) == 12)
 
+    def _mobile_resources(self, subject_id: str, season: int, episode: int) -> list[dict]:
+        # The signed MP4 files only come back when the resolution is named in
+        # the query; 360 and 480 are the ones a guest account is given.
+        rows = []
+        seen = set()
+        for resolution in (0, 360, 480):
+            query = f"subjectId={subject_id}&page=1&perPage=8&all=0&startPosition=1&endPosition=1&pagerMode=2&resolution={resolution}&se={season}&epFrom={episode}&epTo={episode}&isVip=true"
+            try:
+                data = self._mobile_json("GET", f"/wefeed-mobile-bff/subject-api/resource/v2?{query}")
+            except ProviderError:
+                continue
+            for item in data.get("list") or []:
+                link = item.get("resourceLink")
+                if not link or link.split("?", 1)[0] in seen:
+                    continue
+                seen.add(link.split("?", 1)[0])
+                rows.append({**item, "url": link, "format": item.get("format") or "MP4", "resolutions": str(item.get("resolution") or ""), "_mobile": True})
+        return rows
+
     def playback(self, detail_path: str, season: int = 0, episode: int = 0) -> Playback:
         detail = self.detail(detail_path)
         title = detail.title
@@ -754,11 +784,13 @@ class MovieBoxProvider:
                 except ProviderError:
                     pass
         if not self._usable_rows(rows) and str(title.id).isdigit() and self._mobile_enabled():
+            query = f"subjectId={title.id}" + (f"&se={season}&ep={episode}" if season and episode else "")
             try:
-                mobile = self._mobile_json("GET", f"/wefeed-mobile-bff/subject-api/play-info?subjectId={title.id}&se={season}&ep={episode}")
+                mobile = self._mobile_json("GET", f"/wefeed-mobile-bff/subject-api/play-info/v2?{query}")
             except ProviderError:
                 mobile = {}
-            rows.extend(self._stream_rows(mobile))
+            rows.extend({**row, "_mobile": True} for row in self._stream_rows(mobile))
+            rows.extend(self._mobile_resources(title.id, season, episode))
         if not self._usable_rows(rows):
             downloads, locked = self._download_rows(play_path, season, episode, title.id)
             rows.extend(downloads)
@@ -778,9 +810,14 @@ class MovieBoxProvider:
         streams = []
         for value in rows:
             url = value.get("url")
-            headers = {"Referer": title_page, "Origin": BASE_URL}
-            if value.get("signHeaderKey") and value.get("signCookie"):
-                headers[value["signHeaderKey"]] = value["signCookie"]
+            if value.get("_mobile"):
+                headers = {"User-Agent": _MOBILE_AGENT}
+                if value.get("signCookie"):
+                    headers["Cookie"] = value["signCookie"].strip().rstrip(";")
+            else:
+                headers = {"Referer": title_page, "Origin": BASE_URL}
+                if value.get("signHeaderKey") and value.get("signCookie"):
+                    headers[value["signHeaderKey"]] = value["signCookie"]
             streams.append(Stream(id=str(value.get("id") or ""), format=value.get("format") or "", resolutions=str(value.get("resolutions") or ""), codec=value.get("codecName"), size_bytes=_number(value.get("size")), duration_seconds=_number(value.get("duration")), url=url, request_headers=headers, vip_locked=bool(value.get("vipLocked")), trailer=bool(value.get("_trailer")) or self._preview_stream(value)))
         return Playback(title_id=title.id, season=season, episode=episode, streams=streams, limited=bool(data.get("limited")), vip_locked=bool(data.get("vipLocked")), max_resolution=_number((data.get("playConfig") or {}).get("maxResolution")))
 
